@@ -66,7 +66,7 @@ class TestAosTui(unittest.TestCase):
         shutil.rmtree(self.temp_dir, ignore_errors=True)
 
     def test_tui_mounts_renders_telemetry_switches_tabs_and_searches_rag(self):
-        from textual.widgets import DataTable, Input, TabbedContent
+        from textual.widgets import DataTable, TabbedContent
 
         from dass_aos.tui.app import AosTuiApp
 
@@ -116,26 +116,28 @@ class TestAosTui(unittest.TestCase):
                 self.assertEqual(tabs.active, "tab-git")
 
                 await pilot.press("5")
-                self.assertEqual(tabs.active, "tab-knowledge")
-                rag_input = app.query_one("#rag-input", Input)
-                rag_input.value = "Gotcha"
-                await rag_input.action_submit()
-                rag_table = app.query_one("#rag-results-table", DataTable)
-                for _ in range(30):
-                    await pilot.pause(0.15)
-                    if rag_table.row_count >= 1:
-                        break
-                self.assertGreaterEqual(rag_table.row_count, 1)
-
-                await pilot.press("6")
                 self.assertEqual(tabs.active, "tab-console")
 
-                await pilot.press("7")
+                await pilot.press("6")
                 self.assertEqual(tabs.active, "tab-tokens")
+                # Tab 2 (Docs & Memoria) includes Gotchas & LEDGER alongside Plans/Specs/ADRs
+                self.assertTrue(any(k.startswith("gotcha:") for k in app._doc_paths))
                 self.assertGreaterEqual(app.query_one("#tokens-cat-table", DataTable).row_count, 1)
                 self.assertGreaterEqual(app.query_one("#tokens-tools-table", DataTable).row_count, 1)
                 self.assertGreaterEqual(app.query_one("#tokens-sessions-table", DataTable).row_count, 1)
                 self.assertGreaterEqual(app.query_one("#tokens-harness-table", DataTable).row_count, 1)
+                self.assertTrue(app.query_one("#tokens-cat-table").display)
+                self.assertFalse(app.query_one("#tokens-models-table").display)
+                await pilot.click("#btn-tok-models")
+                await pilot.pause(0.1)
+                self.assertTrue(app.query_one("#tokens-models-table").display)
+                self.assertFalse(app.query_one("#tokens-cat-table").display)
+                await pilot.click("#btn-tok-modules")
+                await pilot.pause(0.1)
+                self.assertTrue(app.query_one("#tokens-modules-table").display)
+                await pilot.click("#btn-tok-cat")
+                await pilot.pause(0.1)
+                self.assertTrue(app.query_one("#tokens-cat-table").display)
                 await pilot.press("z")
                 await pilot.pause(0.15)
                 self.assertEqual(app.screen.__class__.__name__, "ZoomScreen")
@@ -154,8 +156,13 @@ class TestAosTui(unittest.TestCase):
                 self.assertEqual(app.screen.__class__.__name__, "HelpScreen")
                 # Background snapshot refresh while modal is stacked must not raise NoMatches
                 app._apply_snapshot(app.snapshot)
-                await pilot.press("escape")
+                # Clicking an action in the Controls Menu executes it and dismisses the modal
+                await pilot.click("#btn-menu-pause")
                 await pilot.pause(0.15)
+                self.assertNotEqual(app.screen.__class__.__name__, "HelpScreen")
+                self.assertTrue(app._paused)
+                await pilot.press("space")
+                self.assertFalse(app._paused)
 
                 await pilot.press("z")
                 await pilot.pause(0.15)
@@ -182,7 +189,7 @@ class TestAosTui(unittest.TestCase):
             )
             async with app.run_test(size=(130, 40)) as pilot:
                 await pilot.pause(0.3)
-                await pilot.press("6")
+                await pilot.press("5")
                 await pilot.click("#btn-doctor")
                 # Wait for subprocess worker to complete
                 for _ in range(30):
@@ -410,6 +417,11 @@ class TestAosTui(unittest.TestCase):
             )
             async with app.run_test(size=(140, 40)) as pilot:
                 await pilot.pause(0.5)
+                for _ in range(30):
+                    if app.snapshot is not None and not app._refreshing:
+                        break
+                    await pilot.pause(0.1)
+                app._paused = True
                 await pilot.press("3")
                 await pilot.pause(0.3)
 
@@ -489,6 +501,11 @@ class TestAosTui(unittest.TestCase):
             )
             async with app.run_test(size=(140, 40)) as pilot:
                 await pilot.pause(0.5)
+                for _ in range(30):
+                    if app.snapshot is not None and not app._refreshing:
+                        break
+                    await pilot.pause(0.1)
+                app._paused = True
                 await pilot.press("3")
                 await pilot.pause(0.3)
 
@@ -507,12 +524,12 @@ class TestAosTui(unittest.TestCase):
                     app.action_toggle_voice_mode()
                     await pilot.pause(0.25)
                     self.assertEqual(cc_writes, ["/voice", "\r"])
-                    self.assertEqual(str(btn_voice.label), "🎤 Voz ON")
+                    self.assertEqual(str(btn_voice.label), "Voz ON")
                     cc_writes.clear()
                     app.action_toggle_voice_mode()
                     await pilot.pause(0.25)
                     self.assertEqual(cc_writes, ["/voice", "\r"])
-                    self.assertEqual(str(btn_voice.label), "🎤 Voz")
+                    self.assertEqual(str(btn_voice.label), "Voz")
                 cc_pty.alive = False
                 app.controller.pty_sessions.pop(cc_key, None)
 
@@ -542,15 +559,15 @@ class TestAosTui(unittest.TestCase):
                 with mock.patch.object(type(app.controller.tts), "is_speaking", new_callable=mock.PropertyMock, return_value=True), \
                      mock.patch.object(type(app.controller.tts), "queue_size", new_callable=mock.PropertyMock, return_value=1):
                     app._update_agent_action_buttons()
-                    self.assertEqual(str(btn_voice.label), "🔊 Hablando (+1)")
+                    self.assertEqual(str(btn_voice.label), "» Hablando (+1)")
                     sig_speaking = app._last_action_btn_sig
                     # Second tick with identical state does not mutate signature
                     app._update_agent_action_buttons()
                     self.assertEqual(app._last_action_btn_sig, sig_speaking)
 
-                # Once speaking finishes, _tick_pty transitions label back to idle "🎤 Voz ON"
+                # Once speaking finishes, _tick_pty transitions label back to idle "Voz ON"
                 app._tick_pty()
-                self.assertEqual(str(btn_voice.label), "🎤 Voz ON")
+                self.assertEqual(str(btn_voice.label), "Voz ON")
 
         asyncio.run(_run())
 
@@ -568,10 +585,12 @@ class TestAosTui(unittest.TestCase):
                 antigravity_home=self.agy_home,
             )
             async with app.run_test(size=(130, 42)) as pilot:
+                await pilot.pause(0.25)
                 for _ in range(40):
                     await pilot.pause(0.1)
-                    if app.snapshot is not None:
+                    if app.snapshot is not None and not app._refreshing:
                         break
+                app._paused = True
                 await pilot.press("3")
                 await pilot.pause(0.15)
 
@@ -617,11 +636,13 @@ class TestAosTui(unittest.TestCase):
                 await pilot.pause(0.05)
                 self.assertEqual(len(app._tasks_by_key), 1)
 
-                # View pills switch cleanly including Log view showing #agents-log-box
+                # View pills switch cleanly in the 3-column amux layout (all panels remain visible, active pane is highlighted)
                 app._set_agent_right_mode("log")
                 await pilot.pause(0.05)
                 self.assertTrue(app.query_one("#agents-log-box").display)
-                self.assertFalse(app.query_one("#agents-activity-box").display)
+                self.assertTrue(app.query_one("#agents-activity-box").display)
+                self.assertTrue(app.query_one("#agents-graph-box").display)
+                self.assertTrue(app.query_one("#agents-timeline-box").display)
                 self.assertTrue(app.query_one("#btn-view-log", Button).has_class("-active"))
 
                 # Voice button remains present and highlights when voice mode is toggled on
@@ -716,6 +737,140 @@ class TestTuiFormatters(unittest.TestCase):
         commit = format_git_commit_line("f11c441 feat(tui): add PTY")
         self.assertIn("f11c441", commit.plain)
         self.assertTrue(any("#d9b15f" in str(sp.style) for sp in commit.spans))
+
+    def test_diff_renderer_is_resilient_to_conflicts_binaries_renames_untracked_and_broken_md(self):
+        import time
+
+        from dass_aos.tui.widgets import (
+            classify_diff_kind,
+            diff_stats,
+            format_diff_lines,
+            markdown_diff,
+            should_render_markdown_diff,
+        )
+
+        # 1. Untracked new file gets numeric green gutter + accurate stats + skips markdown_diff
+        untracked_md = "=== ARCHIVO NUEVO (untracked) ===\n+# Hola\n+Mundo\n"
+        self.assertEqual(diff_stats(untracked_md), (2, 0, 0))
+        self.assertEqual(classify_diff_kind(untracked_md, "??"), "nuevo")
+        self.assertIsNone(should_render_markdown_diff("nuevo.md", untracked_md, Path(".")))
+        rendered_new = [r.plain for r in format_diff_lines(untracked_md)]
+        self.assertTrue(any("ARCHIVO NUEVO" in p for p in rendered_new))
+        self.assertTrue(any("1 │ + # Hola" in p for p in rendered_new))
+
+        # 2. Merge conflict combined diff (`@@@ ... @@@`)
+        conflict_diff = (
+            "diff --cc app.py\n"
+            "@@@ -1,3 -1,3 +1,7 @@@\n"
+            "  def f():\n"
+            "++<<<<<<< HEAD\n"
+            "+     return 1\n"
+            "++=======\n"
+            " +    return 2\n"
+            "++>>>>>>> feat\n"
+            "  # end\n"
+        )
+        added, removed, hunks = diff_stats(conflict_diff)
+        self.assertEqual(hunks, 1)
+        self.assertGreaterEqual(added, 3)
+        self.assertEqual(classify_diff_kind(conflict_diff, "UU"), "conflicto")
+        rendered_conflict = [r.plain for r in format_diff_lines(conflict_diff)]
+        self.assertTrue(any("CONFLICTO" in p for p in rendered_conflict))
+        self.assertTrue(any("<<<<<<<" in p for p in rendered_conflict))
+
+        # 3. Binary, mode-only, rename-only, submodule diffs
+        bin_diff = "diff --git a/img.png b/img.png\nBinary files a/img.png and b/img.png differ\n"
+        self.assertEqual(classify_diff_kind(bin_diff), "binario")
+        self.assertTrue(any("Binary files" in r.plain for r in format_diff_lines(bin_diff)))
+
+        ren_diff = "diff --git a/a.py b/b.py\nsimilarity index 100%\nrename from a.py\nrename to b.py\n"
+        self.assertEqual(classify_diff_kind(ren_diff, "R "), "renombrado")
+        self.assertTrue(any("rename from a.py" in r.plain for r in format_diff_lines(ren_diff)))
+
+        sub_diff = "diff --git a/vendor b/vendor\nindex 111..222 160000\n--- a/vendor\n+++ b/vendor\n@@ -1 +1 @@\n-Subproject commit 111\n+Subproject commit 222\n"
+        self.assertEqual(classify_diff_kind(sub_diff), "submódulo")
+
+        # 4. Huge minified single-line replacement stays fast (bypasses O(N*M) SequenceMatcher)
+        huge_old = "a" * 3000 + "OLD" + "b" * 3000
+        huge_new = "a" * 3000 + "NEW" + "b" * 3000
+        huge_diff = f"@@ -1,1 +1,1 @@\n-{huge_old}\n+{huge_new}\n"
+        t0 = time.monotonic()
+        huge_rendered = list(format_diff_lines(huge_diff))
+        self.assertLess(time.monotonic() - t0, 0.5)
+        self.assertEqual(len(huge_rendered), 3)
+
+        # 5. Control chars / tabs sanitized without breaking gutter
+        ctrl_diff = "@@ -1,1 +1,1 @@\n-\told\x07\r\n+\tnew\x00\r\n"
+        ctrl_plains = [r.plain for r in format_diff_lines(ctrl_diff)]
+        self.assertTrue(all("\x07" not in p and "\x00" not in p and "\r" not in p for p in ctrl_plains))
+
+        # 6. markdown_diff survives out-of-bounds line numbers & preserves fenced code blocks
+        oob_diff = "@@ -1,3 +0,0 @@\n-| a | b |\n@@ -99,1 +99,1 @@\n-| c | d |\n+| c | e |\n"
+        md_oob = markdown_diff(oob_diff, "corto\n")
+        self.assertIn("Línea 0", md_oob)
+        self.assertIn("Línea 99", md_oob)
+
+        fence_doc = "# Code\n\n```python\nx = 1\ny = 2\n```\n"
+        fence_diff = "@@ -4,2 +4,2 @@\n-x = 1\n+x = 2\n y = 2\n"
+        md_fence = markdown_diff(fence_diff, fence_doc)
+        self.assertIn("```", md_fence)
+        self.assertNotIn("**+** x = 2", md_fence)
+        self.assertIn("+ x = 2", md_fence)
+
+    def test_polyglot_syntax_highlighting_gutter_soft_wrap_and_base64_compaction(self):
+        from dass_aos.telemetry import _binary_category, _compact_base64_in_line
+        from dass_aos.tui.widgets import detect_diff_language, format_diff_lines
+
+        # 1. Language detection across major software, DevOps, and AI/ML formats
+        expected_langs = {
+            "app/main.py": "Python",
+            "ui/Card.tsx": "TypeScript TSX",
+            "cmd/server.go": "Go",
+            "src/lib.rs": "Rust",
+            "infra/Dockerfile": "Dockerfile",
+            "infra/Dockerfile.prod": "Dockerfile",
+            "infra/main.tf": "Terraform",
+            "Makefile": "Makefile",
+            "db/schema.sql": "SQL",
+            "ml/eval.ipynb": "Jupyter Notebook",
+            "ml/train.jsonl": "JSONL",
+            "ml/kernel.cu": "CUDA",
+            "docs/agent.md": "Markdown",
+            "api/events.proto": "Protobuf",
+            "config/.env.local": "Env",
+            "scripts/run.ps1": "PowerShell",
+        }
+        for path, expected in expected_langs.items():
+            self.assertEqual(detect_diff_language(path), expected, f"Mismatch for {path}")
+
+        # 2. Binary categorization for AI/ML and software binaries
+        self.assertEqual(_binary_category(Path("model.safetensors")), "Modelo IA / Pesos")
+        self.assertEqual(_binary_category(Path("llama.gguf")), "Modelo IA / GGUF")
+        self.assertEqual(_binary_category(Path("train.parquet")), "Dataset / Parquet")
+        self.assertEqual(_binary_category(Path("app.sqlite3")), "Base de datos SQLite")
+        self.assertEqual(_binary_category(Path("logo.png")), "Imagen PNG")
+
+        # 3. Base64 blob compaction for .ipynb / SVG / JSON
+        blob_line = '+        "image/png": "' + ("A" * 500) + '"'
+        compacted = _compact_base64_in_line(blob_line)
+        self.assertIn("base64 omitido: 500 chars", compacted)
+        self.assertLess(len(compacted), 100)
+
+        # 4. Syntax highlighting + gutter-aware soft-wrap on long Python & Markdown lines
+        py_diff = (
+            "@@ -1,1 +1,1 @@\n"
+            "-def score(tokens: int, rate: float = 0.003) -> float:\n"
+            "+def score(tokens: int, rate: float = 0.0025, cached: int = 0) -> float:\n"
+        )
+        wrapped = list(format_diff_lines(py_diff, rel_path="service.py", max_width=52))
+        plains = [r.plain for r in wrapped]
+        # Every rendered line respects max_width (no right-edge truncation!) and uses continuation gutter `↪`
+        self.assertTrue(any("↪" in p for p in plains))
+        self.assertTrue(all(len(p) <= 56 for p in plains))
+        # Syntax keyword color (#c4b5fd for `def`) AND intra-line highlight (#14533c) both present
+        all_styles = [str(sp.style) for r in wrapped for sp in r.spans]
+        self.assertTrue(any("#c4b5fd" in st for st in all_styles))
+        self.assertTrue(any("#14533c" in st for st in all_styles))
 
 
     def test_format_output_line_colors_plain_output_and_keeps_ansi(self):
@@ -1021,15 +1176,38 @@ class TestTuiControllerAndAlerts(unittest.TestCase):
             ),
         ]
 
-        graph_txt = format_subagent_graph(parent, all_sessions=[parent], all_tasks=tasks)
+        other_sess = AgentSessionInfo(
+            tool="claude-code",
+            session_id="other-999",
+            title="otra sesion externa",
+            status="idle",
+            subagents=["OtroSub"],
+            workflows=["OtroWorkflow"],
+        )
+        graph_txt = format_subagent_graph(parent, all_sessions=[parent, other_sess], all_tasks=tasks)
         plain = graph_txt.plain
-        self.assertIn("COORDINADOR", plain)
-        self.assertIn("ejecuta la revisino adversarial", plain)
+        self.assertIn("PIPELINE", plain)
+        self.assertIn("SUBAGENTES (3)", plain)
         self.assertIn("R1 Risk Reviewer", plain)
-        self.assertIn("R2 Resilience Reviewer", plain)
-        self.assertIn("4R Findings Adversarial Verifier", plain)
+        self.assertIn("R2 Resilience", plain)
+        self.assertIn("4R Findings", plain)
         self.assertIn("send_message", plain)
-        self.assertIn("──►", plain)
+        self.assertIn("├─►", plain)
+        self.assertNotIn("otra sesion externa", plain)
+        self.assertNotIn("OtroWorkflow", plain)
+
+        inline_sess = AgentSessionInfo(
+            tool="antigravity",
+            session_id="inline-1",
+            title="sesion inline",
+            status="active",
+            touched_files=["dass_aos/tui/app.py"],
+        )
+        inline_plain = format_subagent_graph(inline_sess, all_sessions=[inline_sess, other_sess], all_tasks=[]).plain
+        self.assertIn("Sin subagentes delegados", inline_plain)
+        self.assertNotIn("Archivos tocados", inline_plain)
+        self.assertNotIn("app.py", inline_plain)
+        self.assertNotIn("otra sesion externa", inline_plain)
 
     def test_session_controller_builds_agy_commands_and_detects_agy_tui_states(self):
         import tempfile
@@ -1204,6 +1382,42 @@ class TestTuiControllerAndAlerts(unittest.TestCase):
         self.assertEqual("".join(c.char for c in scr.grid[2]).rstrip(), "-----OK")
         self.assertEqual("".join(c.char for c in scr.grid[3]).rstrip(), "🚀A")
         self.assertEqual(scr.cursor_col, 3)
+
+    def test_vt_screen_decawm_delayed_wrap_reflow_sync_output_and_split_utf8(self):
+        from dass_aos.tui.pty_terminal import VtScreen
+
+        # 1) DECAWM delayed wrap: writing up to rightmost column keeps cursor at cols-1 (never cols)
+        # so subsequent CUU/CUB/EL from ConPTY differential spinner redraws never drift or overlap user text
+        scr = VtScreen(cols=20, rows=6)
+        scr.feed("\x1b[1;1H⠿ Working...\r\n> hola mundo\r\n" + ("─" * 20) + "\r\nesc  auto · Neon · H")
+        self.assertEqual((scr.cursor_row, scr.cursor_col), (3, 19))
+        self.assertTrue(scr._pending_wrap)
+        # Differential spinner update moving UP 3 rows + `\r` + `CSI K` must overwrite row 0 cleanly, NOT scroll/shift
+        scr.feed("\x1b[?2026h\x1b[3A\r⠿ Running cmd...\x1b[K\x1b[3B\x1b[?2026l")
+        self.assertFalse(scr.sync_update)
+        self.assertEqual("".join(c.char for c in scr.grid[0]).rstrip(), "⠿ Running cmd...")
+        self.assertEqual("".join(c.char for c in scr.grid[1]).rstrip(), "> hola mundo")
+        self.assertEqual("".join(c.char for c in scr.grid[2]).rstrip(), "─" * 20)
+        self.assertEqual("".join(c.char for c in scr.grid[3]).rstrip(), "esc  auto · Neon · H")
+
+        # 2) Main-buffer reflow (`alt_screen=False`, like `agy` CLI) across shrink -> grow (`ZoomScreen` round-trip)
+        reflow_scr = VtScreen(cols=50, rows=8)
+        long_msg = "• Edited 5 files (app.py, widgets.py, pty_terminal.py)"  # 54 chars -> wraps at 50
+        reflow_scr.feed(long_msg + "\r\n> prompt activo")
+        # Shrink to 26 cols and grow back to 60 cols: zero characters lost or duplicated
+        reflow_scr.resize(26, 6)
+        reflow_scr.resize(60, 8)
+        plain_after = reflow_scr.plain_text()
+        self.assertIn(long_msg, plain_after)
+        self.assertIn("> prompt activo", plain_after)
+
+        # 3) Multi-byte UTF-8 (`⠿` = \xe2\xa0\xbf, `─` = \xe2\x94\x80) split across os.read byte chunks
+        utf_scr = VtScreen(cols=30, rows=6)
+        raw_bytes = "⠿ Ejecutando ─ OK".encode("utf-8")
+        for b in (raw_bytes[:2], raw_bytes[2:16], raw_bytes[16:17], raw_bytes[17:]):
+            utf_scr.feed(b)
+        self.assertEqual("".join(c.char for c in utf_scr.grid[0]).rstrip(), "⠿ Ejecutando ─ OK")
+        self.assertNotIn("\ufffd", utf_scr.plain_text())
 
     def test_tts_manager_queues_responses_in_fifo_order_and_respects_opt_out(self):
         from unittest import mock

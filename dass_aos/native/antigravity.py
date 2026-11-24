@@ -40,8 +40,15 @@ class AntigravityAdapter(NativeAdapter):
         return {f".agents/skills/{s.name}/SKILL.md": self.skill_md(s) for s in skills}
 
     def hooks(self) -> List[JsonMerge]:
-        # cwd is the folder holding hooks.json (.agents/); `cmd /c` on Windows, `sh -c` elsewhere
-        command = "cd .. && (aos refresh --hook antigravity || python -m dass_aos refresh --hook antigravity)"
+        # cwd is .agents/; on Windows `cmd /c` resolves bare `aos` to repo-root `aos.py` via PATHEXT (opening VS Code).
+        # Run Python module entrypoints / `aos.exe` first; `sh -c` covers POSIX pipx installs without touching `aos.py`.
+        command = (
+            "cd .. && (python -m dass_aos refresh --hook antigravity "
+            "|| py -m dass_aos refresh --hook antigravity "
+            "|| python3 -m dass_aos refresh --hook antigravity "
+            "|| aos.exe refresh --hook antigravity "
+            '|| sh -c "aos refresh --hook antigravity")'
+        )
         value = {"PreInvocation": [{"type": "command", "command": command, "timeout": 30}]}
         return [JsonMerge(".agents/hooks.json", ["dass-aos-refresh"], value, "dass-aos-refresh")]
 
@@ -52,8 +59,6 @@ class AntigravityAdapter(NativeAdapter):
 
 def refresh_hook(project_root: Path, stdin: bytes) -> str:
     """`aos refresh --hook antigravity`: inject the session refresh once per conversation. Never fails."""
-    from ..memory import run_memory_refresh
-
     try:
         # Bytes, not sys.stdin text: Windows decodes stdin as cp1252 and shells may prepend a BOM
         conversation = json.loads(stdin.decode("utf-8-sig") or "{}").get("conversationId")
@@ -61,6 +66,8 @@ def refresh_hook(project_root: Path, stdin: bytes) -> str:
         seen = seen_file.read_text(encoding="utf-8").split() if seen_file.exists() else []
         if not conversation or conversation in seen:
             return "{}"
+        from ..memory import run_memory_refresh  # ponytail: defer import so seen turns exit in ~25ms
+
         with redirect_stdout(io.StringIO()):
             text = run_memory_refresh(project_root)
         seen_file.parent.mkdir(parents=True, exist_ok=True)

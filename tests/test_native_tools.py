@@ -125,6 +125,63 @@ class TestClaudeAdapter(ToolTestCase):
         self.assertEqual(mcp, {"codebase-memory": "user:codebase-memory-mcp", "context7": "convention"})
         self.assertTrue(any("context7" in w for w in adapter.warnings))
 
+    def test_rtk_pre_tool_use_hook_registered_only_when_installed_not_global_and_enabled(self):
+        from dass_aos.native.claude import rewrite_command_for_rtk
+
+        settings_local = self.root / ".claude" / "settings.local.json"
+        # 1. Not installed -> no PreToolUse hook
+        with mock.patch("dass_aos.memory.check_tool_installed", return_value=None):
+            ClaudeAdapter(self.root).run(yes=True)
+        data = json.loads(settings_local.read_text(encoding="utf-8"))
+        self.assertNotIn("PreToolUse", data.get("hooks", {}))
+
+        # 2. Installed and no global hook -> registers PreToolUse hook idempotently
+        with mock.patch("dass_aos.memory.check_tool_installed", return_value="/usr/local/bin/rtk"):
+            ClaudeAdapter(self.root).run(yes=True)
+            self.assertEqual(ClaudeAdapter(self.root).run(yes=True), [])
+        data = json.loads(settings_local.read_text(encoding="utf-8"))
+        self.assertIn("PreToolUse", data["hooks"])
+        self.assertEqual(len(data["hooks"]["PreToolUse"]), 1)
+
+        # 3. Global hook already present in ~/.claude/settings.json -> skips local PreToolUse hook
+        settings_local.unlink()
+        global_settings = self.home / ".claude" / "settings.json"
+        global_settings.parent.mkdir(parents=True, exist_ok=True)
+        global_settings.write_text(
+            json.dumps({"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"command": "rtk-hook.sh"}]}]}}),
+            encoding="utf-8",
+        )
+        with mock.patch("dass_aos.memory.check_tool_installed", return_value="/usr/local/bin/rtk"):
+            ClaudeAdapter(self.root).run(yes=True)
+        data = json.loads(settings_local.read_text(encoding="utf-8"))
+        self.assertNotIn("PreToolUse", data.get("hooks", {}))
+
+        # 4. Disabled in .aos/config.json ("rtk": false) -> skips local PreToolUse hook
+        global_settings.unlink()
+        settings_local.unlink()
+        cfg_path = self.root / AOS_DIR_NAME / "config.json"
+        cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+        cfg["rtk"] = False
+        cfg_path.write_text(json.dumps(cfg), encoding="utf-8")
+        with mock.patch("dass_aos.memory.check_tool_installed", return_value="/usr/local/bin/rtk"):
+            ClaudeAdapter(self.root).run(yes=True)
+        data = json.loads(settings_local.read_text(encoding="utf-8"))
+        self.assertNotIn("PreToolUse", data.get("hooks", {}))
+
+        # 5. Filter exclusions: noisy commands rewritten, aos/JSON/already-rtk/compound excluded
+        self.assertEqual(rewrite_command_for_rtk("git status"), "rtk git status")
+        self.assertEqual(rewrite_command_for_rtk("pytest -q"), "rtk pytest -q")
+        self.assertIsNone(rewrite_command_for_rtk("rtk git status"))
+        self.assertIsNone(rewrite_command_for_rtk("aos verify"))
+        self.assertIsNone(rewrite_command_for_rtk("python -m dass_aos doctor"))
+        self.assertIsNone(rewrite_command_for_rtk("semgrep --config auto --json"))
+        self.assertIsNone(rewrite_command_for_rtk("checkov -d . -o json"))
+        self.assertIsNone(rewrite_command_for_rtk("git status --json"))
+        self.assertIsNone(rewrite_command_for_rtk("pytest -o json"))
+        self.assertIsNone(rewrite_command_for_rtk("git status > out.txt"))
+        self.assertIsNone(rewrite_command_for_rtk("pytest 2> err.log"))
+        self.assertIsNone(rewrite_command_for_rtk("git apply < patch.diff"))
+
 
 class TestAntigravityAdapter(ToolTestCase):
     def test_skills_and_hook_but_no_subagent_files(self):
@@ -140,7 +197,11 @@ class TestAntigravityAdapter(ToolTestCase):
         AntigravityAdapter(self.root).run(yes=True)
         data = json.loads(hooks.read_text(encoding="utf-8"))
         self.assertIn("lint", data)
-        self.assertIn("refresh --hook antigravity", data["dass-aos-refresh"]["PreInvocation"][0]["command"])
+        cmd = data["dass-aos-refresh"]["PreInvocation"][0]["command"]
+        self.assertIn("refresh --hook antigravity", cmd)
+        # Never start with bare `aos refresh`: on Windows cmd.exe resolves bare `aos` to repo-root `aos.py` (VS Code)
+        self.assertTrue(cmd.startswith("cd .. && (python -m dass_aos refresh --hook antigravity"))
+        self.assertIn("aos.exe refresh --hook antigravity", cmd)
         data["dass-aos-refresh"]["enabled"] = False  # the user turned it off
         hooks.write_text(json.dumps(data), encoding="utf-8")
         AntigravityAdapter(self.root).run(yes=True)

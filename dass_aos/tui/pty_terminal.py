@@ -13,6 +13,7 @@ Implements ADR-011 & CA-7:
 """
 from __future__ import annotations
 
+import codecs
 import os
 import re
 import subprocess
@@ -98,10 +99,152 @@ class VtCell:
 _ESC_TOKEN_RE = re.compile(
     r"\x1b\]([^\x07\x1b]*)(?:\x07|\x1b\\)"                  # Group 1: OSC sequence (BEL or ST `\x1b\\`)
     r"|\x1b\[([\x30-\x3f]*)([\x20-\x2f]*)([\x40-\x7e])"     # Group 2, 3, 4: ECMA-48 CSI params, intermediates, final
-    r"|\x1b([78cDEHMNOZ><=])"                               # Group 5: single-char ESC
+    r"|\x1b([78cDEHMNOZ><=\\])"                             # Group 5: single-char ESC (incl. orphan ST `\\`)
     r"|\x1b[\(\)\*\+][0AB]"                                 # Charset designation (ignore)
-    r"|\x1b[P_\^X][^\x1b]*\x1b\\"                           # DCS / APC / PM / SOS string sequences (ignore)
+    r"|\x1b[P_\^X][^\x07\x1b]*(?:\x07|\x1b\\)"              # DCS / APC / PM / SOS string sequences (BEL or ST)
 )
+
+
+def _is_blank_cell(cell: VtCell) -> bool:
+    return cell.char == " " and not cell.bg and not cell.reverse and not cell.underline
+
+
+def _copy_cell(cell: VtCell) -> VtCell:
+    return VtCell(cell.char, cell.fg, cell.bg, cell.bold, cell.dim, cell.underline, cell.reverse)
+
+
+def _crop_or_pad_grid(
+    grid: List[List[VtCell]],
+    old_rows: int,
+    old_cols: int,
+    new_rows: int,
+    new_cols: int,
+    cursor_row: int = 0,
+) -> Tuple[List[List[VtCell]], int]:
+    src_start = 0
+    if new_rows < old_rows and cursor_row >= new_rows:
+        src_start = min(old_rows - new_rows, max(0, cursor_row - new_rows + 1))
+    new_grid = [[VtCell() for _ in range(new_cols)] for _ in range(new_rows)]
+    for r in range(min(old_rows - src_start, new_rows)):
+        src_row = grid[src_start + r]
+        for c in range(min(len(src_row), old_cols, new_cols)):
+            new_grid[r][c] = _copy_cell(src_row[c])
+        # Avoid leaving a dangling wide-char left half at the right edge after clipping
+        if new_cols < len(src_row) and new_cols > 0 and src_row[new_cols].char == "":
+            new_grid[r][new_cols - 1] = VtCell()
+    return new_grid, src_start
+
+
+def _reflow_main_buffer(
+    scrollback: List[List[VtCell]],
+    sb_wrapped: List[bool],
+    grid: List[List[VtCell]],
+    row_wrapped: List[bool],
+    old_cols: int,
+    new_cols: int,
+    new_rows: int,
+    cursor_row: int,
+    cursor_col: int,
+) -> Tuple[List[List[VtCell]], List[bool], List[List[VtCell]], List[bool], int, int]:
+    """Reflow soft-wrapped main-buffer lines across `scrollback + grid` (matching ConPTY/XTerm)."""
+    last_grid_row = max(0, min(len(grid) - 1, cursor_row))
+    for r_idx in range(len(grid) - 1, -1, -1):
+        if (r_idx < len(row_wrapped) and row_wrapped[r_idx]) or any(not _is_blank_cell(c) for c in grid[r_idx]):
+            if r_idx > last_grid_row:
+                last_grid_row = r_idx
+            break
+
+    phys_rows: List[List[VtCell]] = list(scrollback) + grid[: last_grid_row + 1]
+    phys_wrap: List[bool] = list(sb_wrapped) + row_wrapped[: last_grid_row + 1]
+    if len(phys_wrap) < len(phys_rows):
+        phys_wrap.extend([False] * (len(phys_rows) - len(phys_wrap)))
+    cursor_abs = len(scrollback) + max(0, min(last_grid_row, cursor_row))
+    clamped_cur_col = max(0, min(old_cols - 1, cursor_col))
+
+    logical_lines: List[Tuple[List[VtCell], bool, int]] = []
+    cur_cells: List[VtCell] = []
+    cur_has_cursor = False
+    cur_offset = 0
+
+    for idx, raw_row in enumerate(phys_rows):
+        padded = [_copy_cell(c) for c in raw_row[:old_cols]]
+        if len(padded) < old_cols:
+            padded.extend(VtCell() for _ in range(old_cols - len(padded)))
+        is_wrapped = bool(phys_wrap[idx]) and idx < (len(phys_rows) - 1)
+        if idx == cursor_abs:
+            cur_has_cursor = True
+            cur_offset = len(cur_cells) + clamped_cur_col
+        cur_cells.extend(padded)
+        if not is_wrapped:
+            content_end = len(cur_cells)
+            while content_end > 0 and _is_blank_cell(cur_cells[content_end - 1]):
+                content_end -= 1
+            keep_len = max(content_end, cur_offset) if cur_has_cursor else content_end
+            logical_lines.append((cur_cells[:keep_len], cur_has_cursor, cur_offset))
+            cur_cells = []
+            cur_has_cursor = False
+            cur_offset = 0
+
+    if cur_cells or cur_has_cursor:
+        logical_lines.append((cur_cells, cur_has_cursor, cur_offset))
+
+    out_rows: List[List[VtCell]] = []
+    out_wrap: List[bool] = []
+    new_cur_abs = 0
+    new_cur_col = 0
+
+    for cells, has_cur, cur_off in logical_lines:
+        if not cells:
+            if has_cur:
+                new_cur_abs = len(out_rows)
+                new_cur_col = 0
+            out_rows.append([VtCell() for _ in range(new_cols)])
+            out_wrap.append(False)
+            continue
+
+        pos = 0
+        n_cells = len(cells)
+        while pos < n_cells:
+            end = min(n_cells, pos + new_cols)
+            # Never split a 2-column glyph (`[wide, ""]`) across a wrap boundary
+            if end < n_cells and end > pos + 1 and cells[end].char == "":
+                end -= 1
+            seg = [_copy_cell(c) for c in cells[pos:end]]
+            if has_cur and pos <= cur_off <= end:
+                if cur_off < end or end == n_cells:
+                    new_cur_abs = len(out_rows)
+                    new_cur_col = min(new_cols - 1, max(0, cur_off - pos))
+            if len(seg) < new_cols:
+                seg.extend(VtCell() for _ in range(new_cols - len(seg)))
+            out_rows.append(seg)
+            out_wrap.append(end < n_cells)
+            pos = end
+
+    if len(out_rows) <= new_rows:
+        new_sb: List[List[VtCell]] = []
+        new_sb_w: List[bool] = []
+        new_grid = list(out_rows)
+        new_grid_w = list(out_wrap)
+        while len(new_grid) < new_rows:
+            new_grid.append([VtCell() for _ in range(new_cols)])
+            new_grid_w.append(False)
+        final_r = max(0, min(new_rows - 1, new_cur_abs))
+    else:
+        split = len(out_rows) - new_rows
+        raw_sb = out_rows[:split][-1200:]
+        new_sb_w = out_wrap[:split][-1200:]
+        new_sb = []
+        for sb_r, sb_w in zip(raw_sb, new_sb_w):
+            rc = list(sb_r)
+            if not sb_w:
+                while rc and _is_blank_cell(rc[-1]):
+                    rc.pop()
+            new_sb.append(rc)
+        new_grid = out_rows[split:]
+        new_grid_w = out_wrap[split:]
+        final_r = max(0, min(new_rows - 1, new_cur_abs - split))
+
+    return new_sb, new_sb_w, new_grid, new_grid_w, final_r, max(0, min(new_cols - 1, new_cur_col))
 
 
 class VtScreen:
@@ -111,22 +254,30 @@ class VtScreen:
         self.cols = max(20, int(cols))
         self.rows = max(6, int(rows))
         self.grid: List[List[VtCell]] = self._blank_grid(self.rows, self.cols)
+        self._row_wrapped: List[bool] = [False] * self.rows
         self._saved_grid: Optional[List[List[VtCell]]] = None
+        self._saved_row_wrapped: Optional[List[bool]] = None
         self.scrollback: List[List[VtCell]] = []
+        self.scrollback_wrapped: List[bool] = []
         self.scroll_offset: int = 0
         self.mouse_tracking: bool = False
         self.cursor_row = 0
         self.cursor_col = 0
-        self._saved_cursor = (0, 0)
-        self._alt_saved_cursor = (0, 0)
+        self._pending_wrap = False
+        self._auto_wrap = True
+        self._saved_cursor: Tuple[int, int, bool] = (0, 0, False)
+        self._alt_saved_cursor: Tuple[int, int, bool] = (0, 0, False)
         self._last_graphic_char = ""
         self.scroll_top = 0
         self.scroll_bottom = self.rows - 1
         self.cursor_visible = True
+        self.sync_update = False
+        self._sync_started_at = 0.0
         self.osc_title = ""
         self.osc_state = ""
         self.version = 0
         self._partial = ""
+        self._utf8_decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
         self._cur_style = VtCell()
 
     @property
@@ -162,34 +313,115 @@ class VtScreen:
         new_rows = max(6, int(rows))
         if new_cols == self.cols and new_rows == self.rows:
             return
-        src_start = 0
-        if new_rows < self.rows and self.cursor_row >= new_rows:
-            src_start = min(self.rows - new_rows, max(0, self.cursor_row - new_rows + 1))
-        new_grid = self._blank_grid(new_rows, new_cols)
-        for r in range(min(self.rows - src_start, new_rows)):
-            for c in range(min(self.cols, new_cols)):
-                new_grid[r][c] = self.grid[src_start + r][c]
+        old_cols, old_rows = self.cols, self.rows
+
         if self._saved_grid is not None:
-            saved_new = self._blank_grid(new_rows, new_cols)
-            for r in range(min(len(self._saved_grid), new_rows)):
-                for c in range(min(len(self._saved_grid[r]), new_cols)):
-                    saved_new[r][c] = self._saved_grid[r][c]
-            self._saved_grid = saved_new
+            # In alternate screen (`claude` CLI): crop/pad active alt screen, reflow saved main buffer
+            self.grid, src_start = _crop_or_pad_grid(
+                self.grid, old_rows, old_cols, new_rows, new_cols, cursor_row=self.cursor_row
+            )
+            self._row_wrapped = [False] * new_rows
+            self.cursor_row = max(0, min(new_rows - 1, self.cursor_row - src_start))
+            self.cursor_col = max(0, min(new_cols - 1, self.cursor_col))
+            asr, asc, aspw = self._alt_saved_cursor
+            saved_w = self._saved_row_wrapped or [False] * len(self._saved_grid)
+            (
+                self.scrollback,
+                self.scrollback_wrapped,
+                self._saved_grid,
+                self._saved_row_wrapped,
+                new_asr,
+                new_asc,
+            ) = _reflow_main_buffer(
+                self.scrollback,
+                self.scrollback_wrapped,
+                self._saved_grid,
+                saved_w,
+                old_cols,
+                new_cols,
+                new_rows,
+                asr,
+                asc,
+            )
+            self._alt_saved_cursor = (new_asr, new_asc, aspw and new_asc == new_cols - 1)
+            sr, sc, spw = self._saved_cursor
+            self._saved_cursor = (
+                max(0, min(new_rows - 1, sr - src_start)),
+                max(0, min(new_cols - 1, sc)),
+                spw and min(new_cols - 1, sc) == new_cols - 1,
+            )
+        elif new_cols != old_cols:
+            # Main buffer width changed (`agy` CLI / shell): reflow soft-wrapped lines like ConPTY
+            (
+                self.scrollback,
+                self.scrollback_wrapped,
+                self.grid,
+                self._row_wrapped,
+                self.cursor_row,
+                self.cursor_col,
+            ) = _reflow_main_buffer(
+                self.scrollback,
+                self.scrollback_wrapped,
+                self.grid,
+                self._row_wrapped,
+                old_cols,
+                new_cols,
+                new_rows,
+                self.cursor_row,
+                self.cursor_col,
+            )
+            sr, sc, spw = self._saved_cursor
+            self._saved_cursor = (
+                max(0, min(new_rows - 1, sr)),
+                max(0, min(new_cols - 1, sc)),
+                spw and min(new_cols - 1, sc) == new_cols - 1,
+            )
+        else:
+            # Main buffer height-only change: push overflow top rows to scrollback instead of losing them
+            src_start = 0
+            if new_rows < old_rows and self.cursor_row >= new_rows:
+                src_start = min(old_rows - new_rows, max(0, self.cursor_row - new_rows + 1))
+                for r_push in range(src_start):
+                    was_w = self._row_wrapped[r_push]
+                    rc = [_copy_cell(c) for c in self.grid[r_push]]
+                    if not was_w:
+                        while rc and _is_blank_cell(rc[-1]):
+                            rc.pop()
+                    if self.scrollback or was_w or any(not _is_blank_cell(c) for c in rc):
+                        self.scrollback.append(rc)
+                        self.scrollback_wrapped.append(was_w)
+                if len(self.scrollback) > 1200:
+                    self.scrollback = self.scrollback[-1200:]
+                    self.scrollback_wrapped = self.scrollback_wrapped[-1200:]
+            new_grid = self._blank_grid(new_rows, new_cols)
+            new_w = [False] * new_rows
+            for r in range(min(old_rows - src_start, new_rows)):
+                new_grid[r] = [_copy_cell(c) for c in self.grid[src_start + r][:new_cols]]
+                new_w[r] = self._row_wrapped[src_start + r]
+            self.grid = new_grid
+            self._row_wrapped = new_w
+            self.cursor_row = max(0, min(new_rows - 1, self.cursor_row - src_start))
+            self.cursor_col = max(0, min(new_cols - 1, self.cursor_col))
+            sr, sc, spw = self._saved_cursor
+            self._saved_cursor = (
+                max(0, min(new_rows - 1, sr - src_start)),
+                max(0, min(new_cols - 1, sc)),
+                spw,
+            )
+
         self.cols = new_cols
         self.rows = new_rows
-        self.grid = new_grid
+        self._pending_wrap = False
         self.scroll_top = 0
         self.scroll_bottom = self.rows - 1
-        self.cursor_row = max(0, min(self.rows - 1, self.cursor_row - src_start))
-        self.cursor_col = min(self.cols - 1, self.cursor_col)
-        sr, sc = self._saved_cursor
-        self._saved_cursor = (max(0, min(self.rows - 1, sr - src_start)), min(self.cols - 1, sc))
         self.scroll_offset = min(self.scroll_offset, len(self.scrollback))
         self.version += 1
 
     def feed(self, data: Union[str, bytes]) -> None:
         if isinstance(data, bytes):
-            text = data.decode("utf-8", errors="replace")
+            if not data:
+                return
+            text = self._utf8_decoder.decode(data, final=False)
         else:
             text = data
         if not text:
@@ -217,8 +449,10 @@ class VtScreen:
                 if esc_idx > 0:
                     self._write_plain(rem[:esc_idx])
                 tail = rem[esc_idx:]
-                if len(tail) < 512:
+                if len(tail) < 16384:
                     self._partial = tail
+                else:
+                    self._write_plain(tail[1:])
             else:
                 self._write_plain(rem)
         self.version += 1
@@ -228,18 +462,21 @@ class VtScreen:
         b = self.scroll_bottom if bottom is None else max(t, min(self.rows - 1, bottom))
         for _ in range(max(1, count)):
             if t == 0 and not self.alt_screen:
-                row_copy = [
-                    VtCell(c.char, c.fg, c.bg, c.bold, c.dim, c.underline, c.reverse)
-                    for c in self.grid[0]
-                ]
-                while row_copy and row_copy[-1].char == " " and not row_copy[-1].bg:
-                    row_copy.pop()
-                if self.scrollback or any(c.char != " " for c in row_copy):
+                was_wrapped = self._row_wrapped[0] if self._row_wrapped else False
+                row_copy = [_copy_cell(c) for c in self.grid[0]]
+                if not was_wrapped:
+                    while row_copy and _is_blank_cell(row_copy[-1]):
+                        row_copy.pop()
+                if self.scrollback or was_wrapped or any(not _is_blank_cell(c) for c in row_copy):
                     self.scrollback.append(row_copy)
+                    self.scrollback_wrapped.append(was_wrapped)
                     if len(self.scrollback) > 1200:
                         self.scrollback = self.scrollback[-1200:]
+                        self.scrollback_wrapped = self.scrollback_wrapped[-1200:]
             del self.grid[t]
             self.grid.insert(b, self._blank_row(self.cols))
+            del self._row_wrapped[t]
+            self._row_wrapped.insert(b, False)
 
     def _scroll_down(self, count: int = 1, top: Optional[int] = None, bottom: Optional[int] = None) -> None:
         t = self.scroll_top if top is None else max(0, min(self.rows - 1, top))
@@ -247,6 +484,8 @@ class VtScreen:
         for _ in range(max(1, count)):
             del self.grid[b]
             self.grid.insert(t, self._blank_row(self.cols))
+            del self._row_wrapped[b]
+            self._row_wrapped.insert(t, False)
 
     def _linefeed(self) -> None:
         if self.cursor_row == self.scroll_bottom:
@@ -257,12 +496,16 @@ class VtScreen:
     def _write_plain(self, chunk: str) -> None:
         for ch in chunk:
             if ch == "\r":
+                self._pending_wrap = False
                 self.cursor_col = 0
             elif ch in ("\n", "\v", "\f"):
+                self._pending_wrap = False
                 self._linefeed()
             elif ch == "\b":
+                self._pending_wrap = False
                 self.cursor_col = max(0, self.cursor_col - 1)
             elif ch == "\t":
+                self._pending_wrap = False
                 next_tab = ((self.cursor_col // 8) + 1) * 8
                 self.cursor_col = min(self.cols - 1, next_tab)
             elif ch == "\x07":
@@ -271,14 +514,27 @@ class VtScreen:
                 w = cell_len(ch)
                 if w <= 0:
                     continue
-                if w == 2 and self.cursor_col + 2 > self.cols:
-                    self.cursor_col = 0
-                    self._linefeed()
-                elif self.cursor_col >= self.cols:
-                    self.cursor_col = 0
-                    self._linefeed()
+                if self._pending_wrap or (w == 2 and self.cursor_col + 2 > self.cols):
+                    if self._auto_wrap:
+                        if not self.alt_screen and self.scroll_top == 0 and self.scroll_bottom == self.rows - 1:
+                            self._row_wrapped[self.cursor_row] = True
+                        self._pending_wrap = False
+                        self.cursor_col = 0
+                        self._linefeed()
+                    else:
+                        self.cursor_col = max(0, self.cols - w)
+                        self._pending_wrap = False
+                row = self.grid[self.cursor_row]
+                col = self.cursor_col
+                # Clean up half-overwritten wide glyphs at `col` or `col + 1`
+                if row[col].char == "" and col > 0:
+                    row[col - 1] = VtCell()
+                if w == 1 and col + 1 < self.cols and row[col + 1].char == "":
+                    row[col + 1] = VtCell()
+                elif w == 2 and col + 2 < self.cols and row[col + 1].char != "" and row[col + 2].char == "":
+                    row[col + 2] = VtCell()
                 st = self._cur_style
-                self.grid[self.cursor_row][self.cursor_col] = VtCell(
+                row[col] = VtCell(
                     char=ch,
                     fg=st.fg,
                     bg=st.bg,
@@ -288,9 +544,8 @@ class VtScreen:
                     reverse=st.reverse,
                 )
                 self._last_graphic_char = ch
-                self.cursor_col += 1
-                if w == 2 and self.cursor_col < self.cols:
-                    self.grid[self.cursor_row][self.cursor_col] = VtCell(
+                if w == 2 and col + 1 < self.cols:
+                    row[col + 1] = VtCell(
                         char="",
                         fg=st.fg,
                         bg=st.bg,
@@ -299,7 +554,13 @@ class VtScreen:
                         underline=st.underline,
                         reverse=st.reverse,
                     )
-                    self.cursor_col += 1
+                if col + w >= self.cols:
+                    # VT100 DECAWM delayed wrap: stay on `cols - 1` until next printable char arrives
+                    self.cursor_col = self.cols - 1
+                    self._pending_wrap = self._auto_wrap
+                else:
+                    self.cursor_col = col + w
+                    self._pending_wrap = False
 
     def _handle_osc(self, osc: str) -> None:
         code, _, payload = osc.partition(";")
@@ -313,24 +574,31 @@ class VtScreen:
 
     def _handle_esc_single(self, ch: str) -> None:
         if ch == "7":
-            self._saved_cursor = (self.cursor_row, self.cursor_col)
+            self._saved_cursor = (self.cursor_row, self.cursor_col, self._pending_wrap)
         elif ch == "8":
-            sr, sc = self._saved_cursor
+            sr, sc, spw = self._saved_cursor
             self.cursor_row = max(0, min(self.rows - 1, sr))
             self.cursor_col = max(0, min(self.cols - 1, sc))
+            self._pending_wrap = spw and self.cursor_col == self.cols - 1
         elif ch == "M":
+            self._pending_wrap = False
             if self.cursor_row == self.scroll_top:
                 self._scroll_down(1, self.scroll_top, self.scroll_bottom)
             elif self.cursor_row > 0:
                 self.cursor_row -= 1
         elif ch in ("D", "E"):
+            self._pending_wrap = False
             if ch == "E":
                 self.cursor_col = 0
             self._linefeed()
         elif ch == "c":
             self.grid = self._blank_grid(self.rows, self.cols)
+            self._row_wrapped = [False] * self.rows
             self.cursor_row = 0
             self.cursor_col = 0
+            self._pending_wrap = False
+            self._auto_wrap = True
+            self.sync_update = False
             self.scroll_top = 0
             self.scroll_bottom = self.rows - 1
             self._cur_style = VtCell()
@@ -351,24 +619,49 @@ class VtScreen:
             if final in ("h", "l"):
                 enable = final == "h"
                 for code in nums:
-                    if code == 25:
+                    if code == 7:
+                        self._auto_wrap = enable
+                        if not enable:
+                            self._pending_wrap = False
+                    elif code == 25:
                         self.cursor_visible = enable
                     elif code in (1000, 1002, 1003):
                         self.mouse_tracking = enable
+                    elif code == 1048:
+                        if enable:
+                            self._saved_cursor = (self.cursor_row, self.cursor_col, self._pending_wrap)
+                        else:
+                            sr, sc, spw = self._saved_cursor
+                            self.cursor_row = max(0, min(self.rows - 1, sr))
+                            self.cursor_col = max(0, min(self.cols - 1, sc))
+                            self._pending_wrap = spw and self.cursor_col == self.cols - 1
                     elif code in (1049, 1047, 47):
                         if enable and self._saved_grid is None:
-                            self._alt_saved_cursor = (self.cursor_row, self.cursor_col)
+                            self._alt_saved_cursor = (self.cursor_row, self.cursor_col, self._pending_wrap)
                             self._saved_grid = [list(r) for r in self.grid]
+                            self._saved_row_wrapped = list(self._row_wrapped)
                             self.grid = self._blank_grid(self.rows, self.cols)
+                            self._row_wrapped = [False] * self.rows
                             self.cursor_row = 0
                             self.cursor_col = 0
+                            self._pending_wrap = False
+                            self.scroll_top = 0
+                            self.scroll_bottom = self.rows - 1
                             self.scroll_offset = 0
                         elif not enable and self._saved_grid is not None:
                             self.grid = self._saved_grid
+                            self._row_wrapped = self._saved_row_wrapped or [False] * len(self.grid)
                             self._saved_grid = None
-                            sr, sc = self._alt_saved_cursor
+                            self._saved_row_wrapped = None
+                            sr, sc, spw = self._alt_saved_cursor
                             self.cursor_row = max(0, min(self.rows - 1, sr))
                             self.cursor_col = max(0, min(self.cols - 1, sc))
+                            self._pending_wrap = spw and self.cursor_col == self.cols - 1
+                            self.scroll_top = 0
+                            self.scroll_bottom = self.rows - 1
+                    elif code == 2026:
+                        self.sync_update = enable
+                        self._sync_started_at = time.monotonic() if enable else 0.0
             return
 
         if final in ("H", "f"):
@@ -376,72 +669,106 @@ class VtScreen:
             c = max(1, nums[1] if len(nums) >= 2 and nums[1] > 0 else 1) - 1
             self.cursor_row = min(self.rows - 1, r)
             self.cursor_col = min(self.cols - 1, c)
+            self._pending_wrap = False
         elif final == "A":
             self.cursor_row = max(0, self.cursor_row - max(1, n0))
+            self._pending_wrap = False
         elif final in ("B", "e"):
             self.cursor_row = min(self.rows - 1, self.cursor_row + max(1, n0))
+            self._pending_wrap = False
         elif final in ("C", "a"):
             self.cursor_col = min(self.cols - 1, self.cursor_col + max(1, n0))
+            self._pending_wrap = False
         elif final == "D":
             self.cursor_col = max(0, self.cursor_col - max(1, n0))
+            self._pending_wrap = False
         elif final == "E":
             self.cursor_row = min(self.rows - 1, self.cursor_row + max(1, n0))
             self.cursor_col = 0
+            self._pending_wrap = False
         elif final == "F":
             self.cursor_row = max(0, self.cursor_row - max(1, n0))
             self.cursor_col = 0
+            self._pending_wrap = False
         elif final in ("G", "`"):
             self.cursor_col = min(self.cols - 1, max(1, n0) - 1)
+            self._pending_wrap = False
         elif final == "d":
             self.cursor_row = min(self.rows - 1, max(1, n0) - 1)
+            self._pending_wrap = False
+        elif final == "I":
+            self._pending_wrap = False
+            for _ in range(max(1, n0)):
+                self.cursor_col = min(self.cols - 1, ((self.cursor_col // 8) + 1) * 8)
+        elif final == "Z":
+            self._pending_wrap = False
+            for _ in range(max(1, n0)):
+                self.cursor_col = max(0, ((self.cursor_col - 1) // 8) * 8) if self.cursor_col > 0 else 0
         elif final == "J":
+            self._pending_wrap = False
             if n0 == 2:
                 self.grid = self._blank_grid(self.rows, self.cols)
+                self._row_wrapped = [False] * self.rows
             elif n0 == 3:
                 self.scrollback.clear()
+                self.scrollback_wrapped.clear()
             elif n0 == 0:
                 for c in range(self.cursor_col, self.cols):
                     self.grid[self.cursor_row][c] = VtCell()
+                self._row_wrapped[self.cursor_row] = False
                 for r in range(self.cursor_row + 1, self.rows):
                     self.grid[r] = self._blank_row(self.cols)
+                    self._row_wrapped[r] = False
             elif n0 == 1:
                 for r in range(0, self.cursor_row):
                     self.grid[r] = self._blank_row(self.cols)
+                    self._row_wrapped[r] = False
                 for c in range(0, min(self.cols, self.cursor_col + 1)):
                     self.grid[self.cursor_row][c] = VtCell()
         elif final == "K":
+            self._pending_wrap = False
             row = self.grid[self.cursor_row]
             if n0 == 0:
                 for c in range(self.cursor_col, self.cols):
                     row[c] = VtCell()
+                self._row_wrapped[self.cursor_row] = False
             elif n0 == 1:
                 for c in range(0, min(self.cols, self.cursor_col + 1)):
                     row[c] = VtCell()
             elif n0 == 2:
                 self.grid[self.cursor_row] = self._blank_row(self.cols)
+                self._row_wrapped[self.cursor_row] = False
         elif final == "L":
+            self._pending_wrap = False
             self._scroll_down(max(1, n0), self.cursor_row, self.scroll_bottom)
         elif final == "M":
+            self._pending_wrap = False
             self._scroll_up(max(1, n0), self.cursor_row, self.scroll_bottom)
         elif final == "P":
+            self._pending_wrap = False
             cnt = max(1, n0)
             row = self.grid[self.cursor_row]
             del row[self.cursor_col:min(self.cols, self.cursor_col + cnt)]
             while len(row) < self.cols:
                 row.append(VtCell())
+            self._row_wrapped[self.cursor_row] = False
         elif final == "@":
+            self._pending_wrap = False
             cnt = max(1, n0)
             row = self.grid[self.cursor_row]
             for _ in range(cnt):
                 row.insert(self.cursor_col, VtCell())
             del row[self.cols:]
         elif final == "X":
+            self._pending_wrap = False
             cnt = max(1, n0)
             for c in range(self.cursor_col, min(self.cols, self.cursor_col + cnt)):
                 self.grid[self.cursor_row][c] = VtCell()
         elif final == "S":
+            self._pending_wrap = False
             self._scroll_up(max(1, n0), self.scroll_top, self.scroll_bottom)
         elif final == "T":
+            self._pending_wrap = False
             self._scroll_down(max(1, n0), self.scroll_top, self.scroll_bottom)
         elif final == "r":
             top = max(1, nums[0] if len(nums) >= 1 and nums[0] > 0 else 1) - 1
@@ -454,16 +781,23 @@ class VtScreen:
                 self.scroll_bottom = self.rows - 1
             self.cursor_row = 0
             self.cursor_col = 0
+            self._pending_wrap = False
         elif final == "s":
-            self._saved_cursor = (self.cursor_row, self.cursor_col)
+            self._saved_cursor = (self.cursor_row, self.cursor_col, self._pending_wrap)
         elif final == "u":
-            sr, sc = self._saved_cursor
+            sr, sc, spw = self._saved_cursor
             self.cursor_row = max(0, min(self.rows - 1, sr))
             self.cursor_col = max(0, min(self.cols - 1, sc))
+            self._pending_wrap = spw and self.cursor_col == self.cols - 1
         elif final == "b":
             if self._last_graphic_char:
                 self._write_plain(self._last_graphic_char * min(self.cols, max(1, n0)))
+        elif final == "t":
+            # ConPTY XTWINOPS `\x1b[8;<rows>;<cols>t` marks the exact stream boundary of a resize
+            if n0 == 8 and len(nums) >= 3 and nums[1] >= 6 and nums[2] >= 20:
+                self.resize(nums[2], nums[1])
         elif final == "m":
+            # SGR must NOT clear `_pending_wrap` (lines ending in `\x1b[0m` at right margin still wrap)
             self._apply_sgr(nums)
 
     def _apply_sgr(self, nums: List[int]) -> None:
@@ -900,6 +1234,9 @@ class PtySession:
         rows = max(6, int(rows))
         if cols == self.screen.cols and rows == self.screen.rows:
             return
+        if self.alive:
+            # Drain bytes emitted under the previous dimensions before reflowing to the new size
+            self.poll_output()
         self.screen.resize(cols, rows)
         if not self.alive:
             return
@@ -1079,7 +1416,7 @@ class AgentTerminalWidget(Static):
             return False
         self._voice_latch_timer = self.set_interval(0.05, self._feed_space)
         if hasattr(self.app, "notify"):
-            self.app.notify("🎤 Escuchando fijo · suelta y pulsa Espacio para terminar", timeout=3.0)
+            self.app.notify("Escuchando fijo · suelta y pulsa Espacio para terminar", timeout=3.0)
         return True
 
     def attach_pty(self, pty_session: Optional[PtySession]) -> None:
@@ -1179,9 +1516,18 @@ class AgentTerminalWidget(Static):
         h = self.size.height
         cw = self.content_size.width if self.content_size.width > 0 else max(0, w - 2)
         ch = self.content_size.height if self.content_size.height > 0 else max(0, h)
+        sess.poll_output()
         if cw > 24 and ch > 6:
             sess.resize(cols=max(40, cw), rows=max(6, ch))
-        sess.poll_output()
+        if (
+            not force
+            and sess.alive
+            and sess.screen.sync_update
+            and (time.monotonic() - sess.screen._sync_started_at) < 0.06
+        ):
+            if hasattr(self, "set_timer"):
+                self.set_timer(0.025, self.refresh_viewport)
+            return
         sig = (id(sess), sess.screen.version, sess.screen.scroll_offset, cw, ch, sess.alive)
         if not force and sig == self._last_render_sig:
             return
