@@ -5,6 +5,7 @@
   "test_command": "python -m unittest discover -b -s tests -p \"test_*.py\"",
   "migration_command": null,
   "client_generator": "generic",
+  "response_style": "concise",
   "deny_paths": [
     ".env",
     ".env.*",

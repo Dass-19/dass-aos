@@ -146,7 +146,7 @@ class TestBootstrap(unittest.TestCase):
         self.assertEqual(names("skills/specs"), {
             "adapt-native", "adversarial-review", "api-smoke-test", "bootstrap-project", "checkov-scan",
             "db-migration-check", "generate-client", "git-atomic-commit", "live-verify", "memory-refresh",
-            "phased-delivery", "semgrep-scan", "spec-driven", "sync-agent-instructions",
+            "modern-web", "phased-delivery", "semgrep-scan", "spec-driven", "sync-agent-instructions",
         })
         self.assertEqual(names("plans/templates"), {"bugfix", "feature", "refactor", "security"})
         self.assertEqual(names("hooks"), {"session-start", "pre-task", "post-task"})

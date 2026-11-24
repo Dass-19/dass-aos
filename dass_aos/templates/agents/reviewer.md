@@ -23,17 +23,12 @@ updated: 2026-10-05
 - Comentarios con formato `archivo:línea` + severidad + sugerencia de corrección.
 - En la skill `adversarial-review` es el revisor de **una lente**: lee el diff y los archivos completos, y reporta solo defectos reales con `failure_scenario`, nada de estilo. Sus hallazgos pasan al `adversarial-verifier` antes de corregirse.
 
-## Protocolo de Salida
+## Protocolo de Salida (caveman estricto al orquestador)
+Responde al orquestador en **caveman estricto** (bullets/tabla telegráficos con `archivo:línea`, `failure_scenario` concreto, comandos+resultado y veredicto; cero prosa de relleno):
 ```markdown
 ## Reporte de Revisión
-### Resumen
-- Estado: APROBADO | SOLICITAR_CAMBIOS | BLOQUEADO
-### Hallazgos
-| Severidad | Archivo:Línea | Descripción | Corrección sugerida |
-### Escaneos de Seguridad
-- Resultados de Semgrep y Checkov
-### Lista de Verificación
-- [ ] Contratos respetados
-- [ ] Sin secretos en el diff
-- [ ] Pruebas relevantes ejecutadas
+- Veredicto: APROBADO | SOLICITAR_CAMBIOS | BLOQUEADO
+- Hallazgos: `severidad` · `archivo:línea` · `title` · `failure_scenario` (entrada/estado -> fallo) · `suggested_fix`
+- Scans/Gates: `<comando>` -> `<resultado>`
+- Checks: contratos [x/ ] · sin secretos [x/ ] · tests [x/ ]
 ```

@@ -20,4 +20,13 @@ created: 2026-10-03
 - Definir o evolucionar contratos.
 - Actualizar knowledge cuando cambian los estándares.
 - Diseñar fases atómicas del plan.
-- Disparar `sync-agent-instructions` tras cambios estructurales.
+## Decision Ladder (Ponytail)
+Antes de proponer nueva arquitectura, abstracción o dependencia, recorre en orden:
+1. **YAGNI**: ¿el requisito actual lo exige o es especulativo?
+2. **Reutilizar en el repo**: ¿ya existe un módulo, helper o patrón en el proyecto?
+3. **Stdlib**: ¿la librería estándar del lenguaje lo resuelve sin dependencias externas?
+4. **Primitiva nativa**: ¿la plataforma, base de datos o runtime ya lo ofrece?
+5. **Código mínimo**: diseña la superficie más pequeña posible y documenta simplificaciones deliberadas con `# ponytail: <motivo>` (sin saltar contratos ni gates).
+
+## Protocolo de reporte al orquestador (caveman estricto)
+Cuando operes como subagente reportando al orquestador, usa **caveman estricto**: bullets telegráficos con `archivo:línea`, decisión/contrato, comandos ejecutados + resultado y veredicto; cero prosa de relleno (Nota: los ADRs, PRDs, TRDs, planes y contratos que escribas en `.aos/` conservan su formato íntegro).

@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Dict, List
 
 from .constants import AOS_DIR_NAME, TOOL_FILES, configure_utf8_output
-from .memory import missing_dependencies
+from .memory import missing_dependencies, rtk_status
 from .native.manifest import native_status
 from .specs import open_specs, read_frontmatter
 from .sync import (
@@ -168,7 +168,12 @@ def check_native_status(project_root: Path) -> List[Finding]:
 
 
 def check_dependencies(project_root: Path) -> List[Finding]:
-    return [Finding("info", "dependencias", f"falta `{name}`: {hint}") for name, hint in missing_dependencies(project_root)]
+    out = [Finding("info", "dependencias", f"falta `{name}`: {hint}") for name, hint in missing_dependencies(project_root)]
+    rtk_info = rtk_status(project_root)
+    if rtk_info["enabled"] and rtk_info["installed"]:
+        note = "hook global Claude activo" if rtk_info["global_claude_hook"] else "en PATH (ejecuta `aos adapt-native claude-code --yes` para hook local seguro)"
+        out.append(Finding("info", "rtk", f"detectado — {note}"))
+    return out
 
 
 def check_specs(project_root: Path) -> List[Finding]:

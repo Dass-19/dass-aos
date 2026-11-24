@@ -18,3 +18,9 @@ created: 2026-10-03
 > Misión: Garantizar cumplimiento de `knowledge/security.md` y ausencia de hallazgos no mitigados.
 
 Usa siempre `--dry-run` cuando las herramientas no estén instaladas en el entorno local; en CI se ejecutan en modo real.
+
+## Protocolo de Salida (caveman estricto al orquestador)
+Responde al orquestador en **caveman estricto** (bullets telegráficos con `archivo:línea`, vector/escenario de explotación, comando+resultado y veredicto; cero prosa de relleno):
+- **Veredicto**: `SEGURO` | `BLOQUEADO` (`<n>` hallazgos).
+- **Scans**: `<comando>` -> `<resultado>`.
+- **Hallazgos**: `severidad` · `archivo:línea` · `regla/CWE` · `escenario -> impacto` · `mitigación`.
