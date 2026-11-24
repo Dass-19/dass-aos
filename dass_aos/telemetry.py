@@ -10,6 +10,7 @@ import datetime as dt
 import json
 import os
 import re
+import shutil
 import sqlite3
 import subprocess
 import time
@@ -106,6 +107,7 @@ class GitFileChange:
 
     code: str
     path: str
+    orig_path: str = ""
 
 
 @dataclass
@@ -229,6 +231,16 @@ class SessionTokenSummary:
 
 
 @dataclass
+class RtkGainInfo:
+    """Defensive summary of `rtk gain` token savings."""
+
+    available: bool = False
+    saved_tokens: int = 0
+    saved_pct: float = 0.0
+    commands: int = 0
+
+
+@dataclass
 class TokenSummary:
     """Project-wide input/cache/output token breakdown and top consumers."""
 
@@ -241,8 +253,11 @@ class TokenSummary:
     cost_estimated: bool = False
     by_category: List[TokenConsumer] = field(default_factory=list)
     by_tool: List[TokenConsumer] = field(default_factory=list)
+    by_model: List[TokenConsumer] = field(default_factory=list)
+    by_module: List[TokenConsumer] = field(default_factory=list)
     by_session: List[SessionTokenSummary] = field(default_factory=list)
     harness_weights: List[HarnessTokenWeight] = field(default_factory=list)
+    rtk_gain: RtkGainInfo = field(default_factory=RtkGainInfo)
 
 
 @dataclass
@@ -405,6 +420,94 @@ def _run_git(project_root: Path, args: Sequence[str]) -> Optional[str]:
 _GIT_LOG_CACHE: Dict[Tuple[str, str], List[str]] = {}
 _DEPS_CACHE: Dict[str, Tuple[float, List[Tuple[str, str]]]] = {}
 _DEPS_CACHE_TTL_SECONDS = 45.0
+_RTK_GAIN_CACHE: Tuple[float, Optional[RtkGainInfo]] = (0.0, None)
+_RTK_GAIN_TTL_SECONDS = 15.0
+_RTK_SAVED_RE = re.compile(
+    r"(?:saved|savings|ahorr\w*)[^\d]*(\d+(?:[.,]\d+)?)\s*([kKmM])?(?:\s*tokens?)?(?:[^\d%]*(\d+(?:\.\d+)?)\s*%)?",
+    re.IGNORECASE,
+)
+_RTK_PCT_RE = re.compile(r"(\d+(?:\.\d+)?)\s*%")
+_RTK_CMDS_RE = re.compile(r"(?:commands\s*[:=]\s*(\d+)|(\d+)\s+commands\b)", re.IGNORECASE)
+
+
+def parse_rtk_gain_output(raw_text: str) -> RtkGainInfo:
+    """Parse `rtk gain` human output into `RtkGainInfo` without ever raising."""
+    text = (raw_text or "").strip()
+    saved_tokens = 0
+    saved_pct = 0.0
+    commands = 0
+
+    m_saved = _RTK_SAVED_RE.search(text)
+    if m_saved:
+        num_str = m_saved.group(1)
+        unit = (m_saved.group(2) or "").lower()
+        try:
+            if unit == "m":
+                saved_tokens = int(round(float(num_str.replace(",", ".")) * 1_000_000))
+            elif unit == "k":
+                saved_tokens = int(round(float(num_str.replace(",", ".")) * 1_000))
+            else:
+                saved_tokens = int(round(float(num_str.replace(",", ""))))
+        except ValueError:
+            saved_tokens = 0
+        if m_saved.group(3):
+            try:
+                saved_pct = float(m_saved.group(3))
+            except ValueError:
+                saved_pct = 0.0
+
+    if saved_pct == 0.0:
+        m_pct = _RTK_PCT_RE.search(text)
+        if m_pct:
+            try:
+                saved_pct = float(m_pct.group(1))
+            except ValueError:
+                saved_pct = 0.0
+
+    m_cmds = _RTK_CMDS_RE.search(text)
+    if m_cmds:
+        raw_c = m_cmds.group(1) or m_cmds.group(2) or "0"
+        try:
+            commands = int(raw_c)
+        except ValueError:
+            commands = 0
+
+    return RtkGainInfo(
+        available=True,
+        saved_tokens=max(0, saved_tokens),
+        saved_pct=max(0.0, min(100.0, saved_pct)),
+        commands=max(0, commands),
+    )
+
+
+def collect_rtk_gain(force: bool = False) -> RtkGainInfo:
+    """Run `rtk gain` with a <=2s timeout and TTL cache; returns `available=False` if `rtk` is not on PATH."""
+    global _RTK_GAIN_CACHE
+    now = time.time()
+    cached_ts, cached_val = _RTK_GAIN_CACHE
+    if not force and cached_val is not None and (now - cached_ts) < _RTK_GAIN_TTL_SECONDS:
+        return cached_val
+
+    exe = shutil.which("rtk")
+    if not exe:
+        res = RtkGainInfo(available=False)
+        _RTK_GAIN_CACHE = (now, res)
+        return res
+
+    try:
+        proc = subprocess.run(
+            [exe, "gain"],
+            capture_output=True,
+            timeout=2.0,
+            check=False,
+        )
+        stdout = (proc.stdout or b"").decode("utf-8", errors="replace")
+        res = parse_rtk_gain_output(stdout) if proc.returncode == 0 else RtkGainInfo(available=True)
+    except (OSError, subprocess.SubprocessError):
+        res = RtkGainInfo(available=True)
+
+    _RTK_GAIN_CACHE = (now, res)
+    return res
 
 
 def _read_git_head_sha(project_root: Path) -> str:
@@ -462,13 +565,35 @@ def _parse_porcelain_branch(header_line: str) -> str:
     return raw or "HEAD"
 
 
-def _collect_git_snapshot(project_root: Path) -> GitSnapshot:
-    porcelain = _run_git(project_root, ["status", "--porcelain=v1", "-b", "-uall"])
-    if porcelain is None:
-        return GitSnapshot(available=False)
-
+def _parse_porcelain_z(porcelain: str) -> Tuple[str, List[GitFileChange]]:
+    """Parse `git status --porcelain=v1 -z -b -uall` safely (unicode, spaces, renames, quotes)."""
     branch = "HEAD"
     changes: List[GitFileChange] = []
+    if "\x00" in porcelain:
+        tokens = porcelain.split("\x00")
+        idx = 0
+        while idx < len(tokens):
+            entry = tokens[idx]
+            idx += 1
+            if not entry:
+                continue
+            if entry.startswith("##"):
+                branch = _parse_porcelain_branch(entry)
+                continue
+            if len(entry) < 4:
+                continue
+            code = entry[:2]
+            path_str = entry[3:]
+            orig_path = ""
+            # In `-z` porcelain v1, R/C entries are followed by a second NUL-terminated orig_path.
+            if code[0] in ("R", "C") or code[1] in ("R", "C"):
+                if idx < len(tokens):
+                    orig_path = tokens[idx]
+                    idx += 1
+            changes.append(GitFileChange(code=code, path=path_str, orig_path=orig_path))
+        return branch, changes
+
+    # Fallback for non-NUL porcelain output
     for line in porcelain.splitlines():
         if line.startswith("##"):
             branch = _parse_porcelain_branch(line)
@@ -476,10 +601,20 @@ def _collect_git_snapshot(project_root: Path) -> GitSnapshot:
         if len(line) < 4:
             continue
         code = line[:2]
-        path_str = line[3:].strip()
-        if " -> " in path_str:
-            path_str = path_str.split(" -> ", 1)[1].strip()
-        changes.append(GitFileChange(code=code, path=path_str))
+        path_str = line[3:]
+        orig_path = ""
+        if (code[0] in ("R", "C") or code[1] in ("R", "C")) and " -> " in path_str:
+            orig_path, path_str = path_str.split(" -> ", 1)
+        changes.append(GitFileChange(code=code, path=path_str, orig_path=orig_path))
+    return branch, changes
+
+
+def _collect_git_snapshot(project_root: Path) -> GitSnapshot:
+    porcelain = _run_git(project_root, ["-c", "core.quotepath=false", "status", "--porcelain=v1", "-z", "-b", "-uall"])
+    if porcelain is None:
+        return GitSnapshot(available=False)
+
+    branch, changes = _parse_porcelain_z(porcelain)
 
     head_sha = _read_git_head_sha(project_root)
     cache_key = (str(project_root), head_sha)
@@ -503,24 +638,222 @@ def _collect_git_snapshot(project_root: Path) -> GitSnapshot:
     )
 
 
-def read_git_file_diff(project_root: Path, rel_path: str, max_lines: int = 250) -> str:
-    """Return unstaged + staged diff for a changed file, or head preview for untracked files."""
-    diff_unstaged = _run_git(project_root, ["diff", "--", rel_path]) or ""
-    diff_staged = _run_git(project_root, ["diff", "--cached", "--", rel_path]) or ""
-    combined = "\n".join(part for part in (diff_staged.strip(), diff_unstaged.strip()) if part)
-    if not combined:
-        target = project_root / rel_path
-        if target.is_file():
-            try:
-                lines = target.read_text(encoding="utf-8", errors="replace").splitlines()[:max_lines]
-                return "\n".join(f"+ {line}" for line in lines) or "(archivo vacío)"
-            except OSError:
-                return "(no se pudo leer el archivo)"
-        return "(sin diff disponible)"
-    lines = combined.splitlines()
+_MAX_DIFF_LINE_CHARS = 1000
+_MAX_UNTRACKED_READ_BYTES = 512 * 1024
+_BASE64_DATA_URI_RE = re.compile(r"(data:[^;\"'\s]+;base64,)[A-Za-z0-9+/=]{120,}")
+_BASE64_JSON_IMG_RE = re.compile(r'("(?:image/[^"]+|data|b64_json|bytes)"\s*:\s*")[A-Za-z0-9+/=]{160,}(")')
+
+_BINARY_CATEGORIES: Dict[str, str] = {
+    # Modelos de IA / Pesos / Checkpoints
+    ".safetensors": "Modelo IA / Pesos",
+    ".pt": "Modelo IA / Pesos",
+    ".pth": "Modelo IA / Pesos",
+    ".onnx": "Modelo IA / ONNX",
+    ".gguf": "Modelo IA / GGUF",
+    ".ggml": "Modelo IA / GGML",
+    ".ckpt": "Modelo IA / Checkpoint",
+    ".h5": "Modelo IA / HDF5",
+    ".pb": "Modelo IA / Protobuf",
+    ".tflite": "Modelo IA / TFLite",
+    ".mlmodel": "Modelo IA / CoreML",
+    ".bin": "Binario / Pesos",
+    # Datasets / Tensores / Serialización
+    ".parquet": "Dataset / Parquet",
+    ".arrow": "Dataset / Arrow",
+    ".feather": "Dataset / Feather",
+    ".npy": "Tensor / NumPy",
+    ".npz": "Tensor / NumPy",
+    ".pkl": "Objeto Pickle",
+    ".pickle": "Objeto Pickle",
+    ".tfrecord": "Dataset / TFRecord",
+    # Bases de datos
+    ".db": "Base de datos",
+    ".sqlite": "Base de datos SQLite",
+    ".sqlite3": "Base de datos SQLite",
+    ".duckdb": "Base de datos DuckDB",
+    ".lmdb": "Base de datos LMDB",
+    # Imágenes & Multimedia
+    ".png": "Imagen PNG",
+    ".jpg": "Imagen JPEG",
+    ".jpeg": "Imagen JPEG",
+    ".gif": "Imagen GIF",
+    ".webp": "Imagen WebP",
+    ".avif": "Imagen AVIF",
+    ".ico": "Icono",
+    ".bmp": "Imagen BMP",
+    ".tiff": "Imagen TIFF",
+    ".mp3": "Audio MP3",
+    ".wav": "Audio WAV",
+    ".ogg": "Audio OGG",
+    ".flac": "Audio FLAC",
+    ".mp4": "Video MP4",
+    ".webm": "Video WebM",
+    ".mov": "Video MOV",
+    # Documentos & Fuentes
+    ".pdf": "Documento PDF",
+    ".docx": "Documento Word",
+    ".xlsx": "Hoja de cálculo",
+    ".pptx": "Presentación",
+    ".woff": "Fuente WOFF",
+    ".woff2": "Fuente WOFF2",
+    ".ttf": "Fuente TTF",
+    ".otf": "Fuente OTF",
+    # Paquetes & Ejecutables / Bytecode
+    ".zip": "Archivo ZIP",
+    ".gz": "Archivo GZIP",
+    ".tar": "Archivo TAR",
+    ".7z": "Archivo 7z",
+    ".rar": "Archivo RAR",
+    ".zst": "Archivo ZSTD",
+    ".whl": "Paquete Wheel",
+    ".jar": "Archivo JAR",
+    ".wasm": "WebAssembly",
+    ".exe": "Ejecutable",
+    ".dll": "Librería DLL",
+    ".so": "Librería compartida",
+    ".dylib": "Librería dylib",
+    ".pyc": "Bytecode Python",
+    ".class": "Bytecode Java",
+}
+
+
+def _binary_category(path: Path) -> str:
+    return _BINARY_CATEGORIES.get(path.suffix.lower(), "Archivo binario")
+
+
+def _compact_base64_in_line(line: str) -> str:
+    """Collapse embedded base64/image blobs (e.g. .ipynb outputs, inline SVG) into readable placeholders."""
+    if len(line) < 150:
+        return line
+    if "base64," in line:
+        line = _BASE64_DATA_URI_RE.sub(
+            lambda m: f"{m.group(1)}<base64 omitido: {len(m.group(0)) - len(m.group(1))} chars>",
+            line,
+        )
+    if '"image/' in line or '"b64_json"' in line or '"data"' in line:
+        line = _BASE64_JSON_IMG_RE.sub(
+            lambda m: f"{m.group(1)}<base64 omitido: {len(m.group(0)) - len(m.group(1)) - len(m.group(2))} chars>{m.group(2)}",
+            line,
+        )
+    return line
+
+
+def _format_bytes_compact(size: int) -> str:
+    if size < 1024:
+        return f"{size} B"
+    if size < 1024 * 1024:
+        return f"{size / 1024:.1f} KB"
+    return f"{size / (1024 * 1024):.1f} MB"
+
+
+def _looks_binary_bytes(sample: bytes) -> bool:
+    if not sample:
+        return False
+    if b"\x00" in sample:
+        return True
+    # Allow common text whitespace (\t=9, \n=10, \r=13, \f=12, ESC=27) and UTF-8 bytes >= 0x80
+    non_text = sum(1 for b in sample if b < 32 and b not in (9, 10, 12, 13, 27))
+    return (non_text / len(sample)) > 0.25
+
+
+def _clip_diff_lines(text: str, max_lines: int) -> str:
+    lines = text.splitlines()
+    clipped: List[str] = []
+    for ln in lines[:max_lines]:
+        ln = _compact_base64_in_line(ln)
+        if len(ln) > _MAX_DIFF_LINE_CHARS:
+            extra = len(ln) - _MAX_DIFF_LINE_CHARS
+            ln = f"{ln[:_MAX_DIFF_LINE_CHARS]}… (+{extra} chars)"
+        clipped.append(ln)
     if len(lines) > max_lines:
-        lines = lines[:max_lines] + [f"... ({len(lines) - max_lines} líneas más truncadas)"]
-    return "\n".join(lines)
+        clipped.append(f"... ({len(lines) - max_lines} líneas más truncadas)")
+    return "\n".join(clipped)
+
+
+def read_git_file_diff(
+    project_root: Path,
+    rel_path: str,
+    max_lines: int = 250,
+    orig_path: str = "",
+) -> str:
+    """Return resilient diff/preview for any file & Git change type (staged, unstaged, binary, rename, conflict, symlink, huge)."""
+    path_args = [orig_path, rel_path] if orig_path and orig_path != rel_path else [rel_path]
+    diff_staged = (
+        _run_git(project_root, ["-c", "core.quotepath=false", "diff", "--cached", "-M", "--", *path_args]) or ""
+    ).strip()
+    diff_unstaged = (
+        _run_git(project_root, ["-c", "core.quotepath=false", "diff", "-M", "--", rel_path]) or ""
+    ).strip()
+
+    if diff_staged and diff_unstaged:
+        combined = (
+            "=== STAGED (índice) ===\n"
+            + diff_staged
+            + "\n=== UNSTAGED (working tree) ===\n"
+            + diff_unstaged
+        )
+    else:
+        combined = diff_staged or diff_unstaged
+
+    target = project_root / rel_path
+    if combined:
+        if "Binary files " in combined or "GIT binary patch" in combined:
+            extra_info = ""
+            try:
+                if target.is_file():
+                    cat = _binary_category(target)
+                    ext = target.suffix.lower() or "sin extensión"
+                    extra_info = f"\nTipo: {cat} ({_format_bytes_compact(target.stat().st_size)}, {ext})"
+            except OSError:
+                pass
+            return _clip_diff_lines(combined + extra_info, max_lines)
+        return _clip_diff_lines(combined, max_lines)
+
+    try:
+        if target.is_symlink():
+            link_target = os.readlink(target)
+            exists_lbl = "válido" if target.exists() else "roto"
+            return f"=== SYMLINK ===\n{rel_path} -> {link_target} ({exists_lbl})"
+        if target.is_dir():
+            if (target / ".git").exists():
+                return f"=== SUBMÓDULO ===\nRepositorio anidado / submódulo: {rel_path}"
+            entries = sorted(p.name for p in target.iterdir())[:20]
+            body = "\n".join(f"  {name}" for name in entries) if entries else "  (directorio vacío)"
+            return f"=== DIRECTORIO ===\n{rel_path}\n{body}"
+        if target.is_file():
+            size = target.stat().st_size
+            if size == 0:
+                return f"=== ARCHIVO NUEVO (vacío) ===\n{rel_path} (0 B)"
+            with target.open("rb") as fh:
+                sample = fh.read(8192)
+            if _looks_binary_bytes(sample):
+                ext = target.suffix.lower() or "sin extensión"
+                cat = _binary_category(target)
+                return f"=== BINARIO ===\n{cat}: {rel_path} ({_format_bytes_compact(size)}, {ext})"
+            # Stream text lines with hard byte & line caps so huge files never stall the TUI
+            out_lines: List[str] = ["=== ARCHIVO NUEVO (untracked) ==="]
+            read_bytes = 0
+            truncated = False
+            with target.open("rb") as fh:
+                for raw in fh:
+                    read_bytes += len(raw)
+                    if len(out_lines) - 1 >= max_lines or read_bytes > _MAX_UNTRACKED_READ_BYTES:
+                        truncated = True
+                        break
+                    text_ln = _compact_base64_in_line(raw.decode("utf-8", errors="replace").rstrip("\r\n"))
+                    if len(text_ln) > _MAX_DIFF_LINE_CHARS:
+                        extra = len(text_ln) - _MAX_DIFF_LINE_CHARS
+                        text_ln = f"{text_ln[:_MAX_DIFF_LINE_CHARS]}… (+{extra} chars)"
+                    out_lines.append("+" + text_ln)
+            if truncated:
+                out_lines.append(
+                    f"... (vista previa truncada · total {_format_bytes_compact(size)})"
+                )
+            return "\n".join(out_lines)
+    except OSError as exc:
+        return f"(no se pudo leer {rel_path}: {exc})"
+
+    return "(sin diff disponible — archivo ausente o sin cambios)"
 
 
 def _encode_claude_cwd(project_root: Path) -> str:
@@ -530,12 +863,15 @@ def _encode_claude_cwd(project_root: Path) -> str:
 
 def _find_claude_project_dir(project_root: Path, claude_home: Path) -> Optional[Path]:
     projects_dir = claude_home / "projects"
-    if not projects_dir.exists():
+    try:
+        if not projects_dir.exists():
+            return None
+        expected = _encode_claude_cwd(project_root).lower()
+        for candidate in projects_dir.iterdir():
+            if candidate.is_dir() and candidate.name.lower() == expected:
+                return candidate
+    except OSError:
         return None
-    expected = _encode_claude_cwd(project_root).lower()
-    for candidate in projects_dir.iterdir():
-        if candidate.is_dir() and candidate.name.lower() == expected:
-            return candidate
     return None
 
 
@@ -598,7 +934,7 @@ def _parse_claude_jsonl(
             ev_type = obj.get("type", "")
             raw_ts = obj.get("timestamp")
             ev_ts = _parse_timestamp(raw_ts, fallback=fallback_ts)
-            ts = str(raw_ts or "")[11:19] or "--:--:--"
+            ts = _format_local_hms(raw_ts)
 
             if ev_type == "ai-title" and obj.get("aiTitle"):
                 title = str(obj["aiTitle"]).strip()
@@ -921,8 +1257,12 @@ def _collect_claude_tasks(
 ) -> List[AgentTaskInfo]:
     tasks: List[AgentTaskInfo] = list(inline_tasks)
     tasks_dir = claude_home / "tasks" / session_id
-    if tasks_dir.is_dir():
-        for path in sorted(tasks_dir.glob("*.json")):
+    try:
+        task_files = sorted(tasks_dir.glob("*.json")) if tasks_dir.is_dir() else []
+    except OSError:
+        task_files = []
+    if task_files:
+        for path in task_files:
             try:
                 st = path.stat()
                 data = json.loads(path.read_text(encoding="utf-8", errors="replace"))
@@ -1004,6 +1344,24 @@ def _collect_claude_tasks(
     return tasks
 
 
+def _format_local_hms(raw: Any) -> str:
+    """Convert an ISO-8601/epoch timestamp (e.g. UTC `...Z`) to local `HH:MM:SS`."""
+    if raw is None or raw == "":
+        return "--:--:--"
+    epoch = _parse_timestamp(raw, fallback=0.0)
+    if epoch > 0:
+        try:
+            return dt.datetime.fromtimestamp(epoch).strftime("%H:%M:%S")
+        except (OSError, OverflowError, ValueError):
+            pass
+    text = str(raw).strip()
+    if len(text) >= 19:
+        return text[11:19]
+    if len(text) >= 5 and ":" in text:
+        return text[:8]
+    return "--:--:--"
+
+
 def _parse_timestamp(raw: Any, fallback: float = 0.0) -> float:
     """Parse epoch seconds/milliseconds or ISO-8601 timestamp safely (Python 3.8+ compatible)."""
     if raw is None or raw == "":
@@ -1025,6 +1383,79 @@ def _parse_timestamp(raw: Any, fallback: float = 0.0) -> float:
         return parsed.timestamp()
     except ValueError:
         return fallback
+
+
+_CMD_PATH_RE = re.compile(r"(?:[A-Za-z0-9_.-]+/)+[A-Za-z0-9_.-]+|\b(?:tests|dass_aos|\.aos)\.[A-Za-z0-9_.]+\b")
+
+
+def _module_bucket_from_rel(rel_path: str, project_root: Optional[Path] = None) -> str:
+    """Group a project-relative path into a meaningful module bucket (e.g. `dass_aos/tui`, `tests/test_tui.py`, `.aos/plans`)."""
+    raw_in = (rel_path or "").strip().strip("\"'`").replace("\\", "/")
+    if raw_in.startswith("./"):
+        raw_in = raw_in[2:]
+    clean = raw_in.lstrip("/")
+    if not clean or clean.startswith("..") or ":" in clean:
+        return ""
+    if clean.startswith("aos/"):
+        clean = "." + clean
+    # Dotted python module references in commands like `python -m unittest tests.test_tui`
+    if "/" not in clean and "." in clean and clean.split(".", 1)[0] in ("tests", "dass_aos"):
+        parts_dot = clean.split(".")
+        if parts_dot[0] == "tests" and len(parts_dot) >= 2:
+            return f"tests/{parts_dot[1]}.py"
+        if parts_dot[0] == "dass_aos" and len(parts_dot) >= 2:
+            sub = parts_dot[1]
+            return f"dass_aos/{sub}" if sub in ("tui", "native", "templates") else f"dass_aos/{sub}.py"
+    parts = [p for p in clean.split("/") if p]
+    if not parts:
+        return ""
+    top = parts[0]
+    if top in (".git", "__pycache__", ".pytest_cache", ".ruff_cache", "build", "dist"):
+        return ""
+    if project_root is not None and not (project_root / top).exists():
+        return ""
+    if top == ".aos":
+        return f".aos/{parts[1]}" if len(parts) >= 2 else ".aos"
+    if top in (".claude", ".agents"):
+        return f"{top}/{parts[1]}" if len(parts) >= 2 else top
+    if len(parts) == 1:
+        return parts[0]
+    if top == "tests":
+        return f"tests/{parts[1]}"
+    second = parts[1]
+    return f"{top}/{second}"
+
+
+def _extract_modules_from_args(args: Dict[str, Any], project_root: Optional[Path]) -> List[str]:
+    modules: List[str] = []
+    for key in ("file_path", "notebook_path", "path", "Path", "TargetFile", "DirectoryPath", "SearchPath", "Cwd"):
+        raw = args.get(key)
+        if isinstance(raw, str) and raw.strip():
+            rel = _relativize_project_path(raw, project_root) if project_root else raw
+            mod = _module_bucket_from_rel(rel, project_root)
+            if mod and mod not in modules:
+                modules.append(mod)
+    for cmd_key in ("command", "CommandLine"):
+        cmd = args.get(cmd_key)
+        if isinstance(cmd, str) and cmd.strip():
+            for hit in _CMD_PATH_RE.findall(cmd):
+                rel = _relativize_project_path(hit, project_root) if project_root else hit
+                mod = _module_bucket_from_rel(rel, project_root)
+                if mod and mod not in modules:
+                    modules.append(mod)
+    return modules
+
+
+def _normalize_model_name(raw_model: str, tool_name: str) -> str:
+    """Normalized lowercase model name (e.g. `Claude-Sonnet-4-6-20251001` -> `claude-sonnet-4-6`)."""
+    m = (raw_model or "").strip().lower()
+    if m.startswith("models/"):
+        m = m[len("models/"):]
+    if not m or m in ("<synthetic>", "auto", "inherit"):
+        return "claude (default)" if tool_name == "claude-code" else "gemini (antigravity)"
+    # Strip trailing 8-digit release dates like `-20250514`
+    m = re.sub(r"-20\d{6}$", "", m)
+    return m
 
 
 def _tool_category(tool_name: str) -> str:
@@ -1145,8 +1576,11 @@ def _update_claude_token_file(jpath: Path, project_root: Optional[Path] = None) 
         req_id = "{}:{}".format(msg.get("id") or "", call_id)
         entry = turns.get(req_id)
         if entry is None:
-            entry = {"in": 0, "cache": 0, "out": 0, "think": 0, "tools": []}
+            entry = {"in": 0, "cache": 0, "out": 0, "think": 0, "tools": [], "modules": [], "model": ""}
             turns[req_id] = entry
+        raw_m = str(msg.get("model") or obj.get("model") or "").strip()
+        if raw_m and not entry.get("model"):
+            entry["model"] = raw_m
 
         in_new = int(usage.get("input_tokens") or 0) + int(usage.get("cache_creation_input_tokens") or 0)
         cache_read = int(usage.get("cache_read_input_tokens") or 0)
@@ -1162,10 +1596,16 @@ def _update_claude_token_file(jpath: Path, project_root: Optional[Path] = None) 
         state["last_ctx"] = max(in_new + cache_read, 0)
 
         if isinstance(content, list):
+            mods = entry.setdefault("modules", [])
             for block in content:
                 if isinstance(block, dict) and block.get("type") == "tool_use":
                     tname = str(block.get("name") or "tool")
                     entry["tools"].append(tname)
+                    inp = block.get("input")
+                    if isinstance(inp, dict):
+                        for m in _extract_modules_from_args(inp, project_root):
+                            if m not in mods:
+                                mods.append(m)
     return state
 
 
@@ -1221,7 +1661,12 @@ def _estimate_turn_cost_usd(model: str, in_new: int, cache_read: int, out_tok: i
     return (in_new * in_r + cache_read * cache_r + out_tok * out_r) / 1_000_000.0
 
 
-def _parse_antigravity_tokens(transcript: Path, session_id: str, title: str) -> Tuple[SessionTokenSummary, Dict[str, TokenConsumer]]:
+def _parse_antigravity_tokens(
+    transcript: Path,
+    session_id: str,
+    title: str,
+    project_root: Optional[Path] = None,
+) -> Tuple[SessionTokenSummary, Dict[str, TokenConsumer], Dict[str, TokenConsumer]]:
     state, new_objs = _read_new_jsonl_lines(transcript, "antigravity")
     turns: Dict[str, Dict[str, Any]] = state["turns"]
     subagents: List[str] = state.setdefault("subagents", [])
@@ -1231,6 +1676,10 @@ def _parse_antigravity_tokens(transcript: Path, session_id: str, title: str) -> 
             first = next((ln.strip() for ln in obj["content"].splitlines() if ln.strip() and not ln.strip().startswith("<")), "")
             if first:
                 state["title"] = first[:44]
+        if isinstance(obj.get("content"), str) and "Model Selection" in obj["content"]:
+            m_sel = re.search(r"Model Selection`?\s+from\s+.+?\s+to\s+([^\.\n]+)", obj["content"])
+            if m_sel:
+                state["active_model"] = m_sel.group(1).strip()
         elif "title" not in state and obj.get("type") == "SYSTEM_MESSAGE" and isinstance(obj.get("content"), str):
             m_sys = _AGY_SYS_MSG_RE.search(obj["content"])
             if m_sys and "/" not in m_sys.group(1):
@@ -1258,18 +1707,25 @@ def _parse_antigravity_tokens(transcript: Path, session_id: str, title: str) -> 
         in_new = int(in_t or 0)
         cache_read = int(cache_t or 0)
         out_tok = int(out_t or 0)
-        tcs = [
-            str(tc.get("name") or "tool")
-            for tc in (obj.get("tool_calls") or [])
-            if isinstance(tc, dict) and tc.get("name")
-        ]
-        model_name = str(obj.get("model") or "")
+        tcs: List[str] = []
+        mods: List[str] = []
+        for tc in (obj.get("tool_calls") or []):
+            if not isinstance(tc, dict) or not tc.get("name"):
+                continue
+            tcs.append(str(tc.get("name") or "tool"))
+            tc_args = _extract_agy_tc_args(tc)
+            for m in _extract_modules_from_args(tc_args, project_root):
+                if m not in mods:
+                    mods.append(m)
+        model_name = str(obj.get("model") or obj.get("modelName") or state.get("active_model") or "")
         turns[step_key] = {
             "in": in_new,
             "cache": cache_read,
             "out": out_tok,
             "think": 0,
             "tools": tcs,
+            "modules": mods,
+            "model": model_name,
             "cost": _estimate_turn_cost_usd(model_name, in_new, cache_read, out_tok),
         }
         state["last_ctx"] = in_new + cache_read
@@ -1294,9 +1750,11 @@ def _aggregate_turn_map(
     last_ctx: int,
     cost_usd: float,
     cost_estimated: bool = False,
-) -> Tuple[SessionTokenSummary, Dict[str, TokenConsumer]]:
+) -> Tuple[SessionTokenSummary, Dict[str, TokenConsumer], Dict[str, TokenConsumer], Dict[str, TokenConsumer]]:
     total_in = total_cache = total_out = total_think = 0
     tool_map: Dict[str, TokenConsumer] = {}
+    mod_map: Dict[str, TokenConsumer] = {}
+    model_map: Dict[str, TokenConsumer] = {}
 
     for turn in turns.values():
         in_t = turn["in"]
@@ -1307,6 +1765,29 @@ def _aggregate_turn_map(
         total_cache += cache_t
         total_out += out_t
         total_think += think_t
+
+        m_label = _normalize_model_name(str(turn.get("model") or ""), tool_name)
+        mdl_item = model_map.get(m_label)
+        if mdl_item is None:
+            mdl_item = TokenConsumer(name=m_label, category=tool_name)
+            model_map[m_label] = mdl_item
+        mdl_item.calls += 1
+        mdl_item.input_tokens += in_t
+        mdl_item.output_tokens += out_t
+
+        mlist = turn.get("modules") or []
+        if mlist:
+            nm = len(mlist)
+            m_in, m_rem_in = divmod(in_t, nm)
+            m_out, m_rem_out = divmod(out_t, nm)
+            for pos, mname in enumerate(mlist):
+                m_item = mod_map.get(mname)
+                if m_item is None:
+                    m_item = TokenConsumer(name=mname, category="Módulo")
+                    mod_map[mname] = m_item
+                m_item.calls += 1
+                m_item.input_tokens += m_in + (1 if pos < m_rem_in else 0)
+                m_item.output_tokens += m_out + (1 if pos < m_rem_out else 0)
 
         tlist = turn["tools"]
         if not tlist:
@@ -1341,7 +1822,7 @@ def _aggregate_turn_map(
         cost_usd=cost_usd,
         cost_estimated=cost_estimated,
     )
-    return sess_summary, tool_map
+    return sess_summary, tool_map, mod_map, model_map
 
 
 def _estimate_dir_tokens(files: Sequence[Path]) -> Tuple[int, int]:
@@ -1378,7 +1859,7 @@ def _collect_harness_weights(project_root: Path) -> List[HarnessTokenWeight]:
 
 def _merge_token_summaries(
     project_root: Path,
-    per_session: List[Tuple[SessionTokenSummary, Dict[str, TokenConsumer]]],
+    per_session: List[Tuple[SessionTokenSummary, Dict[str, TokenConsumer], Dict[str, TokenConsumer], Dict[str, TokenConsumer]]],
 ) -> TokenSummary:
     total_in = total_cache = total_out = total_think = 0
     latest_ctx = 0
@@ -1386,8 +1867,10 @@ def _merge_token_summaries(
     by_session: List[SessionTokenSummary] = []
     merged_tools: Dict[str, TokenConsumer] = {}
     merged_cats: Dict[str, TokenConsumer] = {}
+    merged_mods: Dict[str, TokenConsumer] = {}
+    merged_models: Dict[str, TokenConsumer] = {}
 
-    for sess_sum, tool_map in per_session:
+    for sess_sum, tool_map, mod_map, model_map in per_session:
         if sess_sum.total_tokens + sess_sum.cache_read_tokens == 0:
             continue  # e.g. old Antigravity transcripts that predate token fields
         by_session.append(sess_sum)
@@ -1398,6 +1881,24 @@ def _merge_token_summaries(
         total_cost += sess_sum.cost_usd
         if latest_ctx == 0 and sess_sum.context_window_tokens > 0:
             latest_ctx = sess_sum.context_window_tokens
+
+        for mdlname, mdlitem in model_map.items():
+            mdl_agg = merged_models.get(mdlname)
+            if mdl_agg is None:
+                mdl_agg = TokenConsumer(name=mdlname, category=mdlitem.category)
+                merged_models[mdlname] = mdl_agg
+            mdl_agg.calls += mdlitem.calls
+            mdl_agg.input_tokens += mdlitem.input_tokens
+            mdl_agg.output_tokens += mdlitem.output_tokens
+
+        for mname, mitem in mod_map.items():
+            m_agg = merged_mods.get(mname)
+            if m_agg is None:
+                m_agg = TokenConsumer(name=mname, category="Módulo")
+                merged_mods[mname] = m_agg
+            m_agg.calls += mitem.calls
+            m_agg.input_tokens += mitem.input_tokens
+            m_agg.output_tokens += mitem.output_tokens
 
         for tname, item in tool_map.items():
             agg = merged_tools.get(tname)
@@ -1418,6 +1919,8 @@ def _merge_token_summaries(
 
     by_tool = sorted(merged_tools.values(), key=lambda c: c.total_tokens, reverse=True)
     by_category = sorted(merged_cats.values(), key=lambda c: c.total_tokens, reverse=True)
+    by_model = sorted(merged_models.values(), key=lambda c: c.total_tokens, reverse=True)
+    by_module = sorted(merged_mods.values(), key=lambda c: c.total_tokens, reverse=True)
     by_session.sort(key=lambda s: s.total_tokens + s.cache_read_tokens, reverse=True)
 
     return TokenSummary(
@@ -1430,17 +1933,24 @@ def _merge_token_summaries(
         cost_estimated=any(s.cost_estimated for s in by_session),
         by_category=by_category,
         by_tool=by_tool,
+        by_model=by_model,
+        by_module=by_module,
         by_session=by_session,
         harness_weights=_collect_harness_weights(project_root),
+        rtk_gain=collect_rtk_gain(),
     )
 
 
 def _collect_claude_team_members(claude_home: Path) -> Dict[str, List[str]]:
     teams_dir = claude_home / "teams"
-    if not teams_dir.is_dir():
+    try:
+        if not teams_dir.is_dir():
+            return {}
+        cfg_files = sorted(teams_dir.glob("*/config.json"))
+    except OSError:
         return {}
     by_session: Dict[str, List[str]] = {}
-    for cfg in sorted(teams_dir.glob("*/config.json")):
+    for cfg in cfg_files:
         try:
             data = json.loads(cfg.read_text(encoding="utf-8", errors="replace"))
         except (OSError, ValueError):
@@ -1476,8 +1986,12 @@ def _collect_claude_sessions(
     team_members = _collect_claude_team_members(claude_home)
 
     sessions_dir = claude_home / "sessions"
-    if sessions_dir.is_dir():
-        for path in sorted(sessions_dir.glob("*.json")):
+    try:
+        session_files = sorted(sessions_dir.glob("*.json")) if sessions_dir.is_dir() else []
+    except OSError:
+        session_files = []
+    if session_files:
+        for path in session_files:
             try:
                 data = json.loads(path.read_text(encoding="utf-8", errors="replace"))
             except (OSError, ValueError):
@@ -1506,9 +2020,14 @@ def _collect_claude_sessions(
     inline_by_sid: Dict[str, List[AgentTaskInfo]] = {}
 
     # Fallback/enrichment from ~/.claude/projects/<slug>/*.jsonl
-    if proj_dir and proj_dir.is_dir():
+    try:
+        has_proj_dir = bool(proj_dir and proj_dir.is_dir())
+        all_jsonl = sorted(proj_dir.glob("*.jsonl"), key=lambda p: p.stat().st_mtime) if has_proj_dir and proj_dir else []
+    except OSError:
+        has_proj_dir = False
+        all_jsonl = []
+    if has_proj_dir and proj_dir:
         # Oldest first, so a replayed API call is owned by the session where it happened.
-        all_jsonl = sorted(proj_dir.glob("*.jsonl"), key=lambda p: p.stat().st_mtime)
         if token_acc is not None:
             counted: set = set()
             for jpath in all_jsonl:
@@ -1593,7 +2112,10 @@ def _antigravity_workspace_conversations(
 ) -> Tuple[Optional[set], Dict[str, Tuple[str, str, int, str]], set]:
     """Return `(matching_conv_ids_or_None, {conv_id: (title, app_data_dir, step_count, preview)}, all_indexed_ids)`."""
     db_path = antigravity_home / "conversation_summaries.db"
-    if not db_path.is_file():
+    try:
+        if not db_path.is_file():
+            return None, {}, set()
+    except OSError:
         return None, {}, set()
     try:
         con = sqlite3.connect(f"file:{db_path.as_posix()}?mode=ro", uri=True, timeout=1.0)
@@ -1809,7 +2331,7 @@ def _parse_antigravity_transcript(transcript: Path, conv_id: str, project_root: 
             step_status = str(obj.get("status") or "")
             created_at = str(obj.get("created_at") or "")
             step_ts = _parse_timestamp(created_at, fallback=fallback_ts)
-            ts_hms = created_at[11:19] if len(created_at) >= 19 else "--:--:--"
+            ts_hms = _format_local_hms(created_at)
 
             if step_type == "USER_INPUT":
                 pending_reason = ""
@@ -1949,9 +2471,12 @@ def _collect_antigravity_sessions(
     cli_home: Optional[Path] = None
     if antigravity_home.name == "antigravity":
         candidate_cli = antigravity_home.parent / "antigravity-cli"
-        if candidate_cli.is_dir():
-            cli_home = candidate_cli
-            homes.append(candidate_cli)
+        try:
+            if candidate_cli.is_dir():
+                cli_home = candidate_cli
+                homes.append(candidate_cli)
+        except OSError:
+            pass
 
     now_ts = time.time()
     workspace_ids_union: Optional[set] = None
@@ -2037,7 +2562,9 @@ def _collect_antigravity_sessions(
         for conv_dir, _ in matched_pairs:
             transcript = conv_dir / ".system_generated" / "logs" / "transcript.jsonl"
             if transcript.is_file():
-                token_acc.append(_parse_antigravity_tokens(transcript, conv_dir.name, conv_dir.name[:12]))
+                token_acc.append(
+                    _parse_antigravity_tokens(transcript, conv_dir.name, conv_dir.name[:12], project_root=project_root)
+                )
 
     sessions: List[AgentSessionInfo] = []
     for conv_dir, src_tag in matched_pairs[:_MAX_LISTED_SESSIONS]:

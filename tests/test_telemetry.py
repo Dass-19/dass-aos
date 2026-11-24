@@ -920,5 +920,178 @@ class TestTelemetry(unittest.TestCase):
         self.assertNotIn(other_proj_id, by_id)
         self.assertNotIn(empty_stub_id, by_id)
 
+    def test_rtk_gain_parser_handles_output_timeout_malformed_and_absent(self):
+        from dass_aos.telemetry import collect_rtk_gain, parse_rtk_gain_output
+        from dass_aos.tui.widgets import format_rtk_gain_banner
+
+        # 1. Valid output parsing (both plain and human-formatted k/M tokens + percentage)
+        g1 = parse_rtk_gain_output("Total commands: 42\nTokens saved: 128,450 (64.2%)\n")
+        self.assertTrue(g1.available)
+        self.assertEqual(g1.saved_tokens, 128450)
+        self.assertAlmostEqual(g1.saved_pct, 64.2, places=1)
+        self.assertEqual(g1.commands, 42)
+
+        g2 = parse_rtk_gain_output("RTK Token Savings: 18.5k tokens (71%) across 15 commands")
+        self.assertTrue(g2.available)
+        self.assertEqual(g2.saved_tokens, 18500)
+        self.assertAlmostEqual(g2.saved_pct, 71.0, places=1)
+
+        # 2. Malformed output never crashes
+        g_bad = parse_rtk_gain_output("basura sin numeros utiles")
+        self.assertTrue(g_bad.available)
+        self.assertEqual(g_bad.saved_tokens, 0)
+        self.assertEqual(g_bad.saved_pct, 0.0)
+
+        # 3. Absent rtk binary
+        with mock.patch("dass_aos.telemetry.shutil.which", return_value=None):
+            g_abs = collect_rtk_gain(force=True)
+        self.assertFalse(g_abs.available)
+        self.assertIn("rtk", format_rtk_gain_banner(g_abs).plain.lower())
+
+        # 4. Timeout handled defensively
+        with mock.patch("dass_aos.telemetry.shutil.which", return_value="/usr/bin/rtk"), \
+                mock.patch("dass_aos.telemetry.subprocess.run", side_effect=subprocess.TimeoutExpired(cmd="rtk", timeout=2)):
+            g_to = collect_rtk_gain(force=True)
+        self.assertTrue(g_to.available)
+        self.assertEqual(g_to.saved_tokens, 0)
+
+        # 5. Banner when installed with savings
+        banner = format_rtk_gain_banner(g1).plain
+        self.assertIn("Ahorro RTK", banner)
+        self.assertIn("128.4k", banner)
+        self.assertIn("64%", banner)
+
+    def test_collect_telemetry_handles_permission_error_on_agent_homes(self):
+        from dass_aos.telemetry import collect_telemetry
+
+        real_exists = Path.exists
+        real_is_dir = Path.is_dir
+        real_is_file = Path.is_file
+        blocked_roots = (str(self.claude_home), str(self.agy_home))
+
+        def _guarded_exists(p: Path) -> bool:
+            if any(str(p).startswith(r) for r in blocked_roots):
+                raise PermissionError(13, "Access denied", str(p))
+            return real_exists(p)
+
+        def _guarded_is_dir(p: Path) -> bool:
+            if any(str(p).startswith(r) for r in blocked_roots):
+                raise PermissionError(13, "Access denied", str(p))
+            return real_is_dir(p)
+
+        def _guarded_is_file(p: Path) -> bool:
+            if any(str(p).startswith(r) for r in blocked_roots):
+                raise PermissionError(13, "Access denied", str(p))
+            return real_is_file(p)
+
+        with mock.patch.object(Path, "exists", _guarded_exists), \
+                mock.patch.object(Path, "is_dir", _guarded_is_dir), \
+                mock.patch.object(Path, "is_file", _guarded_is_file):
+            snap = collect_telemetry(
+                self.project_root,
+                claude_home=self.claude_home,
+                antigravity_home=self.agy_home,
+            )
+        self.assertEqual(snap.sessions, [])
+        self.assertEqual(snap.tasks, [])
+        self.assertIsNotNone(snap.status_report)
+
+    def test_git_porcelain_z_and_resilient_file_diff_edge_cases(self):
+        from dass_aos.telemetry import _parse_porcelain_z, collect_telemetry, read_git_file_diff
+
+        # 1. Porcelain -z parsing: unicode, spaces, literal " -> ", renames, conflicts
+        raw_z = (
+            "## feat/resilient...origin/feat/resilient\x00"
+            "R  nuevo diseño.md\x00viejo diseño.md\x00"
+            "?? carpeta con espacios/a -> b.txt\x00"
+            "UU conflicto.py\x00"
+        )
+        branch, changes = _parse_porcelain_z(raw_z)
+        self.assertEqual(branch, "feat/resilient")
+        self.assertEqual(len(changes), 3)
+        self.assertEqual(changes[0].path, "nuevo diseño.md")
+        self.assertEqual(changes[0].orig_path, "viejo diseño.md")
+        self.assertEqual(changes[1].path, "carpeta con espacios/a -> b.txt")
+        self.assertEqual(changes[2].code, "UU")
+
+        # 2. Real git repo exercising untracked binary, empty, huge line, MM staged+unstaged, rename, delete
+        subprocess.run(["git", "init"], cwd=str(self.project_root), check=True, capture_output=True)
+        subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=str(self.project_root), check=True)
+        subprocess.run(["git", "config", "user.name", "Test"], cwd=str(self.project_root), check=True)
+
+        (self.project_root / "doc.md").write_text("# Título\n\nLinea 1\n", encoding="utf-8")
+        (self.project_root / "orig.py").write_text("x = 1\ny = 2\n", encoding="utf-8")
+        (self.project_root / "gone.md").write_text("# Borrar\n", encoding="utf-8")
+        subprocess.run(["git", "add", "doc.md", "orig.py", "gone.md"], cwd=str(self.project_root), check=True)
+        subprocess.run(["git", "commit", "-m", "init"], cwd=str(self.project_root), check=True, capture_output=True)
+
+        # Untracked binary
+        (self.project_root / "logo.png").write_bytes(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR" + b"\x00" * 64)
+        bin_diff = read_git_file_diff(self.project_root, "logo.png")
+        self.assertIn("=== BINARIO ===", bin_diff)
+        self.assertIn(".png", bin_diff)
+
+        # Untracked empty
+        (self.project_root / "vacio.txt").write_text("", encoding="utf-8")
+        empty_diff = read_git_file_diff(self.project_root, "vacio.txt")
+        self.assertIn("=== ARCHIVO NUEVO (vacío) ===", empty_diff)
+
+        # Untracked markdown & huge minified single line
+        (self.project_root / "nuevo.md").write_text("# Nuevo doc\n\nContenido\n", encoding="utf-8")
+        md_new_diff = read_git_file_diff(self.project_root, "nuevo.md")
+        self.assertTrue(md_new_diff.startswith("=== ARCHIVO NUEVO (untracked) ==="))
+        self.assertIn("+# Nuevo doc", md_new_diff)
+
+        (self.project_root / "bundle.min.js").write_text("var a='" + ("x" * 5000) + "';\n", encoding="utf-8")
+        min_diff = read_git_file_diff(self.project_root, "bundle.min.js")
+        self.assertIn("chars)", min_diff)
+
+        # Staged + Unstaged (MM)
+        (self.project_root / "doc.md").write_text("# Título\n\nLinea 1 staged\n", encoding="utf-8")
+        subprocess.run(["git", "add", "doc.md"], cwd=str(self.project_root), check=True)
+        (self.project_root / "doc.md").write_text("# Título\n\nLinea 1 staged\nLinea 2 unstaged\n", encoding="utf-8")
+        mm_diff = read_git_file_diff(self.project_root, "doc.md")
+        self.assertIn("=== STAGED (índice) ===", mm_diff)
+        self.assertIn("=== UNSTAGED (working tree) ===", mm_diff)
+
+        # Rename (R)
+        subprocess.run(["git", "mv", "orig.py", "renombrado.py"], cwd=str(self.project_root), check=True)
+        ren_diff = read_git_file_diff(self.project_root, "renombrado.py", orig_path="orig.py")
+        self.assertIn("rename from orig.py", ren_diff)
+        self.assertIn("rename to renombrado.py", ren_diff)
+
+        # Delete (D)
+        (self.project_root / "gone.md").unlink()
+        del_diff = read_git_file_diff(self.project_root, "gone.md")
+        self.assertIn("deleted file mode", del_diff)
+
+        # Collect snapshot picks up orig_path cleanly via -z
+        snap = collect_telemetry(self.project_root, claude_home=self.claude_home, antigravity_home=self.agy_home)
+        by_path = {c.path: c for c in snap.git.changes}
+        self.assertIn("renombrado.py", by_path)
+        self.assertEqual(by_path["renombrado.py"].orig_path, "orig.py")
+
+    def test_normalize_model_name_always_lowercase(self):
+        from dass_aos.telemetry import _normalize_model_name
+
+        self.assertEqual(_normalize_model_name("Claude-Sonnet-4-6-20251001", "claude-code"), "claude-sonnet-4-6")
+        self.assertEqual(_normalize_model_name("models/Gemini-2.5-Pro", "antigravity"), "gemini-2.5-pro")
+        self.assertEqual(_normalize_model_name("MODEL_PLACEHOLDER_M26", "antigravity"), "model_placeholder_m26")
+        self.assertEqual(_normalize_model_name("AUTO", "claude-code"), "claude (default)")
+        self.assertEqual(_normalize_model_name("", "antigravity"), "gemini (antigravity)")
+
+    def test_format_local_hms_converts_utc_iso_to_local_time(self):
+        import datetime as dt
+
+        from dass_aos.telemetry import _format_local_hms
+
+        utc_iso = "2026-11-24T19:58:12Z"
+        expected = dt.datetime.fromtimestamp(
+            dt.datetime(2026, 11, 24, 19, 58, 12, tzinfo=dt.timezone.utc).timestamp()
+        ).strftime("%H:%M:%S")
+        self.assertEqual(_format_local_hms(utc_iso), expected)
+        self.assertEqual(_format_local_hms(""), "--:--:--")
+
+
 
 
