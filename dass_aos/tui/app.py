@@ -9,7 +9,6 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
-from rich.markdown import Markdown as RichMarkdown
 from rich.text import Text
 from textual import on, work
 from textual.app import App, ComposeResult
@@ -20,7 +19,6 @@ from textual.screen import ModalScreen
 from textual.widgets import (
     Button,
     DataTable,
-    Footer,
     Input,
     Markdown,
     RichLog,
@@ -30,11 +28,11 @@ from textual.widgets import (
 )
 
 from ..constants import VERSION
-from ..rag import search_context
 from ..telemetry import (
     AgentActivityItem,
     AgentSessionInfo,
     AgentTaskInfo,
+    GitFileChange,
     LiveEvent,
     TelemetrySnapshot,
     collect_telemetry,
@@ -46,18 +44,16 @@ from .pty_terminal import AgentTerminalWidget, PtySession, detect_terminal_agent
 from .widgets import (
     brand_lockup,
     agent_badge,
+    classify_diff_kind,
     compact_age,
+    detect_diff_language,
     diff_stats,
     format_activity_row,
     format_diff_lines,
     format_git_commit_line,
-    format_knowledge_zoom,
-    kind_text,
-    level_text,
-    severity_text,
+    status_icon_text,
     status_text,
     format_output_line,
-    markdown_diff,
     format_kpi_agents,
     format_kpi_git,
     format_kpi_health,
@@ -66,15 +62,15 @@ from .widgets import (
     format_kpi_tok_context,
     format_kpi_tok_input,
     format_kpi_tok_output,
-    format_lesson_detail,
     format_live_event,
     format_pulse_and_distribution,
+    format_rtk_gain_banner,
     format_session_detail_summary,
     format_subagent_graph,
     format_task_log_header,
     format_task_time_compact,
     format_tokens_compact,
-    parse_lesson_entry,
+    state_badge,
     token_bar,
 )
 
@@ -87,39 +83,91 @@ def _cell_sig(cell: Any) -> str:
     return cell.plain if isinstance(cell, Text) else str(cell)
 
 
-class HelpScreen(ModalScreen[None]):
-    """Keyboard & navigation reference modal (`?`)."""
+class HelpScreen(ModalScreen[Optional[str]]):
+    """Interactive Command & Controls Menu modal (`?` / `F1`)."""
 
     BINDINGS = [
-        Binding("escape", "dismiss", "Cerrar"),
-        Binding("question_mark", "dismiss", "Cerrar"),
-        Binding("q", "dismiss", "Cerrar"),
+        Binding("escape", "close_menu", "Cerrar"),
+        Binding("question_mark", "close_menu", "Cerrar"),
+        Binding("f1", "close_menu", "Cerrar"),
+        Binding("q", "close_menu", "Cerrar"),
     ]
+
+    _ACTION_BUTTONS: Tuple[Tuple[str, str, str], ...] = (
+        ("btn-menu-pause", "|| Pausar / Reanudar", "toggle_pause"),
+        ("btn-menu-zoom", "▣ Zoom Panel Activo", "toggle_zoom"),
+        ("btn-menu-refresh", "↻ Refrescar Ahora", "refresh_now"),
+        ("btn-menu-mute", "× Mute Alertas / Voz", "toggle_mute"),
+        ("btn-menu-theme", "◆ Cambiar Tema", "cycle_theme"),
+        ("btn-menu-new", "+ Nueva Sesión", "open_new_session_modal"),
+        ("btn-menu-verify", "✓ aos verify (v)", "run_verify"),
+        ("btn-menu-scan", "▲ aos scan (s)", "run_scan"),
+        ("btn-menu-update", "↑ aos update (u)", "run_update"),
+        ("btn-menu-doctor", "● aos doctor", "run_doctor"),
+        ("btn-menu-quit", "× Salir de TUI (q)", "quit"),
+    )
+
+    def action_close_menu(self) -> None:
+        self.dismiss(None)
+
+    def _build_shortcuts_renderable(self) -> Text:
+        sections = (
+            ("Navegación", "#d9b15f", (
+                ("1..6", "Cambiar de pestaña"),
+                ("↑ / ↓", "Mover cursor y previsualizar"),
+                ("Enter", "Abrir CLI en PTY / seleccionar"),
+                ("z / ^Z", "Zoom panel (Ctrl+Z / F10 en PTY)"),
+                ("Ctrl+G", "Salir de Modo Terminal PTY"),
+            )),
+            ("Control en Vivo", "#8aa8cc", (
+                ("Space", "Pausar / reanudar monitoreo"),
+                ("r", "Forzar refresco completo"),
+                ("m", "Silenciar alertas y voz (mute)"),
+                ("t", "Cambiar tema visual"),
+                ("Ctrl+P", "Paleta de comandos Textual"),
+            )),
+            ("Agentes & Voz", "#c46a6a", (
+                ("n", "Nueva sesión de agente"),
+                ("g", "Foco en Grafo de Subagentes"),
+                ("k", "Detener proceso / PTY activo"),
+                ("Esc", "Cortar locución de voz (TTS)"),
+            )),
+            ("Motor DASS-AOS", "#9aa59c", (
+                ("v / s", "aos verify  ·  aos scan --dry-run"),
+                ("u / y", "aos update  ·  aos sync"),
+                ("f / q", "aos refresh  ·  Salir de la TUI"),
+            )),
+        )
+        t = Text()
+        for s_idx, (title, color, items) in enumerate(sections):
+            if s_idx > 0:
+                t.append("\n")
+            t.append(f"◆ {title}\n", style=f"bold {color}")
+            for key, desc in items:
+                t.append(f" {key:<7}", style="bold #d9b15f on #142034")
+                t.append(f"  {desc}\n", style="#cbd5e1")
+        return t
 
     def compose(self) -> ComposeResult:
         box = Vertical(id="help-dialog")
-        box.border_title = "◆ DASS·AOS · Atajos y Ayuda"
+        box.border_title = "▪▪▪▪  DASS·AOS · Menú de Controles"
+        box.border_subtitle = "Clic en acción o pulsa atajo · Esc / ? / F1 cerrar"
         with box:
-            help_md = (
-                "### Navegación\n"
-                "- `1`..`7` — Cambiar entre Resumen, Planes, Agentes, Git, RAG/Salud, Consola y Tokens\n"
-                "- `↑` / `↓` — Mover cursor en tablas (actualiza vista previa al instante)\n"
-                "- `/` — Saltar al buscador RAG (`aos context`)\n\n"
-                "### Control en Vivo y Sesiones (estilo Herdr)\n"
-                "- `Espacio` — Pausar / reanudar el refresco automático en tiempo real\n"
-                "- `z` — Maximizar (zoom) el panel activo (`Esc` para salir); dentro del PTY usa `Ctrl+Z` (o `F10`) directo sin `Ctrl+G`\n"
-                "- `g` — Ver Grafo de Subagentes e interacciones en vivo (en pestaña 3 · Agentes)\n"
-                "- `m` — Silenciar / activar alertas sonoras y notificaciones del SO (`PENDING`)\n"
-                "- `n` — Crear nueva sesión con nombre (en pestaña 3 · Agentes)\n"
-                "- `k` — Detener sesión/proceso activo (en pestaña 3 · Agentes)\n"
-                "- `Esc` — Cortar locución de voz (TTS) en curso\n"
-                "- `r` — Forzar refresco completo (incluye `aos doctor`)\n"
-                "- `t` — Cambiar tema visual (`Cyan` · `Emerald` · `Violet`)\n\n"
-                "### Acciones del Motor\n"
-                "- `v` `aos verify` · `s` `aos scan --dry-run` · `u` `aos update` · `y` `aos sync`\n"
-                "- `q` — Salir de la TUI (pulsa `Esc` o `?` para cerrar esta ventana)"
-            )
-            yield Markdown(help_md)
+            with Horizontal(id="help-columns"):
+                with VerticalScroll(id="help-keys-col"):
+                    yield Static(self._build_shortcuts_renderable(), id="help-keys-content")
+                with Vertical(id="help-actions-col"):
+                    yield Static("◆ Acciones Rápidas", id="help-actions-title")
+                    for bid, label, _ in self._ACTION_BUTTONS:
+                        yield Button(label, id=bid, classes="menu-action-btn")
+
+    @on(Button.Pressed)
+    def handle_menu_button(self, event: Button.Pressed) -> None:
+        bid = event.button.id
+        for btn_id, _, action_name in self._ACTION_BUTTONS:
+            if bid == btn_id:
+                self.dismiss(action_name)
+                return
 
 
 class ZoomScreen(ModalScreen[Optional[str]]):
@@ -312,12 +360,11 @@ class AosTuiApp(App):
 
     BINDINGS = [
         Binding("1", "switch_tab('tab-overview')", "Resumen", show=True),
-        Binding("2", "switch_tab('tab-plans')", "Planes", show=True),
+        Binding("2", "switch_tab('tab-plans')", "Docs", show=True),
         Binding("3", "switch_tab('tab-agents')", "Agentes", show=True),
         Binding("4", "switch_tab('tab-git')", "Git", show=True),
-        Binding("5", "switch_tab('tab-knowledge')", "RAG/Salud", show=True),
-        Binding("6", "switch_tab('tab-console')", "Consola", show=True),
-        Binding("7", "switch_tab('tab-tokens')", "Tokens", show=True),
+        Binding("5", "switch_tab('tab-console')", "Consola", show=True),
+        Binding("6", "switch_tab('tab-tokens')", "Tokens", show=True),
         Binding("space", "toggle_pause", "Pausar", show=True),
         Binding("z", "toggle_zoom", "Zoom", show=True),
         Binding("ctrl+z", "toggle_zoom", "Zoom", show=False),
@@ -334,9 +381,9 @@ class AosTuiApp(App):
         Binding("u", "run_update", "Update", show=True),
         Binding("y", "run_sync", "Sync", show=False),
         Binding("f", "run_refresh_cmd", "Refresh", show=False),
-        Binding("/", "focus_rag", "Buscar", show=True),
         Binding("t", "cycle_theme", "Tema", show=False),
-        Binding("question_mark", "show_help", "Ayuda", show=True),
+        Binding("question_mark", "show_help", "Controles", show=True),
+        Binding("f1", "show_help", "Controles", show=False),
         Binding("q", "quit", "Salir", show=True),
     ]
 
@@ -379,24 +426,15 @@ class AosTuiApp(App):
         self._last_action_btn_sig: Optional[tuple] = None
 
         self._selected_git_path: Optional[str] = None
+        self._git_changes_by_path: Dict[str, GitFileChange] = {}
         self._last_diff_sig: Optional[tuple] = None
 
         self._table_sigs: Dict[str, List[Tuple[Optional[str], Tuple[str, ...]]]] = {}
         self._runner_jobs: List[AgentTaskInfo] = []
         self._active_proc: Optional[subprocess.Popen] = None
-        self._rag_initialized = False
-        self._rag_last: Any = None
-        self._knowledge_mode: str = "rag"
-        self._rag_hits_by_key: Dict[str, Any] = {}
-        self._selected_rag_key: Optional[str] = None
-        self._gotchas_by_key: Dict[str, Dict[str, str]] = {}
-        self._selected_gotcha_key: Optional[str] = None
-        self._doctor_by_key: Dict[str, Any] = {}
-        self._selected_doctor_key: Optional[str] = None
-        self._lessons_by_key: Dict[str, str] = {}
-        self._selected_lesson_key: Optional[str] = None
         self._dirty_tabs: Set[str] = set()
         self._agent_right_mode: str = "terminal"
+        self._tokens_breakdown_mode: str = "cat"
         self.alerts = AlertDispatcher(muted=False)
         cli_home_override = (
             (antigravity_home.parent / "antigravity-cli")
@@ -415,7 +453,7 @@ class AosTuiApp(App):
 
         with TabbedContent(initial="tab-overview", id="main-tabs"):
             # 1. Dashboard / Resumen
-            with TabPane("Resumen", id="tab-overview"):
+            with TabPane("1 · Resumen", id="tab-overview"):
                 with Horizontal(classes="kpi-row"):
                     yield Static("", id="kpi-plan", classes="kpi-card")
                     yield Static("", id="kpi-agents", classes="kpi-card")
@@ -433,53 +471,62 @@ class AosTuiApp(App):
                         with Vertical(id="dash-pulse-box", classes="panel"):
                             yield Static("", id="dash-pulse-content")
 
-            # 2. Planes & Specs
-            with TabPane("Planes & Specs", id="tab-plans"):
+            # 2. Docs & Memoria (Planes, Specs, ADRs, Gotchas, Lecciones)
+            with TabPane("2 · Docs & Memoria", id="tab-plans"):
                 with Horizontal(classes="split-h"):
                     with Vertical(classes="col-left-narrow panel", id="plans-list-box"):
                         yield DataTable(id="plans-table")
                     with Vertical(classes="col-right-wide"):
-                        yield Static("Selecciona un plan, spec o ADR.", id="plans-summary-bar")
                         with VerticalScroll(id="plans-doc-scroll"):
                             yield Markdown("", id="plans-markdown")
 
-            # 3. Agentes & Tasks
-            with TabPane("Agentes & Tasks", id="tab-agents"):
-                with Horizontal(classes="split-h"):
-                    with Vertical(classes="col-left-mid"):
+            # 3. Agentes & Tasks (3-column amux layout: Left=Sessions/Graph/Timeline, Center=Terminal, Right=Tasks/Log)
+            with TabPane("3 · Agentes & Tasks", id="tab-agents"):
+                with Horizontal(classes="split-h", id="agents-amux-grid"):
+                    # Left column: Sessions (top) + Subagent Graph (middle) + Timeline (bottom)
+                    with Vertical(id="agents-col-left"):
                         with Vertical(id="agents-sessions-box", classes="panel"):
                             yield DataTable(id="agents-sessions-table")
-                        with Vertical(id="agents-tasks-box", classes="panel"):
-                            with Horizontal(id="tasks-filter-bar"):
-                                yield Button("Sesión (0)", id="btn-tasks-filter-session", classes="filter-pill -active")
-                                yield Button("Todas (0)", id="btn-tasks-filter-all", classes="filter-pill")
-                            yield DataTable(id="agents-tasks-table")
-                    with Vertical(classes="col-right-wide"):
-                        with Horizontal(id="agent-view-bar"):
-                            yield Button("Terminal", id="btn-view-terminal", classes="view-pill -active")
-                            yield Button("Timeline", id="btn-view-inspector", classes="view-pill")
-                            yield Button("Grafo", id="btn-view-graph", classes="view-pill")
-                            yield Button("Log", id="btn-view-log", classes="view-pill")
-                            yield Static("", id="agent-view-spacer")
-                            yield Button("⛶ Zoom", id="btn-agent-zoom", classes="view-action-pill")
-                            yield Button("+ Nueva", id="btn-agent-new", classes="view-action-pill")
-                        with Vertical(id="agents-activity-box", classes="panel"):
-                            yield Static("", id="agents-session-summary")
-                            yield AgentTerminalWidget("", id="agent-terminal-pane")
+                            with Horizontal(id="sessions-action-bar"):
+                                yield Button("+ Nueva", id="btn-agent-new", classes="view-action-pill")
+                        with Vertical(id="agents-graph-box", classes="panel"):
+                            yield RichLog(id="agents-graph-log", wrap=False, markup=False)
+                        with Vertical(id="agents-timeline-box", classes="panel"):
                             yield RichLog(id="agents-activity-log", wrap=True, markup=False)
-                        with Vertical(id="agents-log-box", classes="panel"):
-                            yield RichLog(id="agents-task-log", wrap=True, markup=False)
+
+                    # Center column: Main PTY Terminal (full height, zero redundant tab bar) + prompt composer
+                    with Vertical(id="agents-col-center"):
+                        with Vertical(id="agents-right-box", classes="panel"):
+                            with Horizontal(id="agent-view-bar"):
+                                yield Button("Terminal", id="btn-view-terminal", classes="view-pill -active")
+                                yield Button("Grafo", id="btn-view-graph", classes="view-pill")
+                                yield Button("Timeline", id="btn-view-inspector", classes="view-pill")
+                                yield Button("Log", id="btn-view-log", classes="view-pill")
+                                yield Static("", id="agent-view-spacer")
+                            with Vertical(id="agents-activity-box"):
+                                yield Static("", id="agents-session-summary")
+                                yield AgentTerminalWidget("", id="agent-terminal-pane")
                         with Horizontal(id="agent-composer-row"):
                             yield Input(
                                 placeholder="Enviar prompt a la sesión (Enter · /voice)...",
                                 id="agent-prompt-input",
                             )
                             yield Button("CLI", id="btn-agent-attach")
-                            yield Button("🎤 Voz", id="btn-agent-voice")
+                            yield Button("Voz", id="btn-agent-voice")
                             yield Button("Stop", id="btn-agent-stop")
 
+                    # Right column: Selected Session Tasks (top) + Selected Task Log (bottom)
+                    with Vertical(id="agents-col-right"):
+                        with Vertical(id="agents-tasks-box", classes="panel"):
+                            with Horizontal(id="tasks-filter-bar"):
+                                yield Button("Sesión (0)", id="btn-tasks-filter-session", classes="filter-pill -active")
+                                yield Button("Todas (0)", id="btn-tasks-filter-all", classes="filter-pill")
+                            yield DataTable(id="agents-tasks-table")
+                        with Vertical(id="agents-log-box", classes="panel"):
+                            yield RichLog(id="agents-task-log", wrap=True, markup=False)
+
             # 4. Git & Diff
-            with TabPane("Git & Diff", id="tab-git"):
+            with TabPane("4 · Git & Diff", id="tab-git"):
                 with Horizontal(classes="split-h"):
                     with Vertical(classes="col-left-mid"):
                         with Vertical(id="git-files-box", classes="panel"):
@@ -489,46 +536,19 @@ class AosTuiApp(App):
                     with Vertical(id="git-diff-box", classes="col-right-wide panel"):
                         yield RichLog(id="git-diff-log", wrap=False, markup=False, auto_scroll=False)
 
-            # 5. Conocimiento & Doctor
-            with TabPane("RAG & Salud", id="tab-knowledge"):
-                with Horizontal(id="rag-search-row"):
-                    yield Input(
-                        placeholder="Buscar en .aos/ con aos context (gotchas, ADRs, specs, contratos)...",
-                        id="rag-input",
-                    )
-                    yield Static("RAG: --", id="rag-mode-badge")
-                with Horizontal(id="knowledge-view-bar"):
-                    yield Button("Memoria RAG (0)", id="btn-know-rag", classes="view-pill -active")
-                    yield Button("Gotchas (0)", id="btn-know-gotchas", classes="view-pill")
-                    yield Button("Salud & Nativos (0)", id="btn-know-health", classes="view-pill")
-                    yield Button("Lecciones (0)", id="btn-know-lessons", classes="view-pill")
-                with Horizontal(id="knowledge-grid"):
-                    with Vertical(id="knowledge-left"):
-                        with Vertical(id="rag-results-box", classes="panel"):
-                            yield DataTable(id="rag-results-table")
-                        with Vertical(id="gotchas-box", classes="panel"):
-                            yield DataTable(id="gotchas-table")
-                        with Vertical(id="doctor-box", classes="panel"):
-                            yield DataTable(id="doctor-table")
-                        with Vertical(id="lessons-box", classes="panel"):
-                            yield DataTable(id="lessons-table")
-                    with Vertical(id="knowledge-right"):
-                        with Vertical(id="knowledge-detail-box", classes="panel"):
-                            yield RichLog(id="knowledge-detail-log", wrap=True, markup=False, auto_scroll=False)
-
-            # 6. Consola / Acciones
-            with TabPane("Consola", id="tab-console"):
+            # 5. Consola / Acciones
+            with TabPane("5 · Consola", id="tab-console"):
                 with Horizontal(id="runner-toolbar"):
                     yield Button("Verify (v)", id="btn-verify")
                     yield Button("Scan (s)", id="btn-scan")
                     yield Button("Update (u)", id="btn-update")
                     yield Button("Doctor", id="btn-doctor")
-                    yield Static("[dim]● Listo[/]", id="runner-status-bar")
+                    yield Static("[bold #9aa59c]● Listo[/]", id="runner-status-bar")
                 with Vertical(id="runner-output-box", classes="panel"):
                     yield RichLog(id="runner-log", wrap=True, markup=False)
 
-            # 7. Tokens & Desglose de Gasto
-            with TabPane("Tokens", id="tab-tokens"):
+            # 6. Tokens & Desglose de Gasto (2x2 layout with breakdown pill switcher)
+            with TabPane("6 · Tokens", id="tab-tokens"):
                 with Horizontal(classes="kpi-row"):
                     yield Static("", id="kpi-tok-in", classes="kpi-card")
                     yield Static("", id="kpi-tok-cache", classes="kpi-card")
@@ -536,8 +556,14 @@ class AosTuiApp(App):
                     yield Static("", id="kpi-tok-ctx", classes="kpi-card kpi-card-last")
                 with Horizontal(id="tokens-grid"):
                     with Vertical(id="tokens-left"):
-                        with Vertical(id="tokens-cat-box", classes="panel"):
+                        with Vertical(id="tokens-breakdown-box", classes="panel"):
+                            with Horizontal(id="tokens-breakdown-bar"):
+                                yield Button("Categoría", id="btn-tok-cat", classes="filter-pill -active")
+                                yield Button("Modelo", id="btn-tok-models", classes="filter-pill")
+                                yield Button("Módulo", id="btn-tok-modules", classes="filter-pill")
                             yield DataTable(id="tokens-cat-table")
+                            yield DataTable(id="tokens-models-table")
+                            yield DataTable(id="tokens-modules-table")
                         with Vertical(id="tokens-tools-box", classes="panel"):
                             yield DataTable(id="tokens-tools-table")
                     with Vertical(id="tokens-right"):
@@ -546,14 +572,12 @@ class AosTuiApp(App):
                         with Vertical(id="tokens-harness-box", classes="panel"):
                             yield DataTable(id="tokens-harness-table")
 
-        yield Footer()
-
     def on_mount(self) -> None:
         self._init_panel_titles()
         self._init_tables()
         self._init_console_welcome()
         self._apply_agent_right_mode()
-        self._apply_knowledge_mode()
+        self._apply_tokens_breakdown_mode()
         # Fast first paint (<100ms): defer heavy doctor/native checks by 150ms.
         self._refresh_worker(force_slow=False)
         self.set_timer(0.15, lambda: self._refresh_worker(force_slow=True))
@@ -562,10 +586,13 @@ class AosTuiApp(App):
 
     def _init_console_welcome(self) -> None:
         try:
-            self._main_query("#runner-output-box").border_subtitle = "z Zoom"
+            self._main_query("#runner-output-box").border_subtitle = "[dim]z Zoom[/]"
             rlog = self._main_query("#runner-log", RichLog)
             intro = Text()
-            intro.append("Comandos disponibles en DASS-AOS\n\n", style="bold #d9b15f")
+            for bar_c in ("#b89146", "#537195", "#844747", "#5b635d"):
+                intro.append("▪", style=bar_c)
+            intro.append("  Comandos disponibles en DASS-AOS\n", style="bold #d9b15f")
+            intro.append("─" * 64 + "\n\n", style="#1f2b3b")
             cmds = (
                 ("Verify (v)", "aos verify", "#9aa59c", "Ejecuta linters y suite de tests configurados en .aos/config.json."),
                 ("Scan (s)", "aos scan --dry-run", "#c46a6a", "Análisis estático de seguridad (Semgrep / Checkov)."),
@@ -602,52 +629,54 @@ class AosTuiApp(App):
             "#dash-agents-box": "Sesiones & Tasks Activas",
             "#dash-pulse-box": "Pulso & Distribución",
             "#dash-feed-box": "Actividad en Tiempo Real",
-            "#plans-list-box": "Planes · Specs · ADRs",
+            "#plans-list-box": "Documentos (.aos/)",
             "#plans-doc-scroll": "Vista de Documento",
             "#agents-sessions-box": "Sesiones",
+            "#agents-graph-box": "Grafo de Subagentes",
+            "#agents-timeline-box": "Timeline",
             "#agents-tasks-box": "Tasks",
+            "#agents-right-box": "Terminal CLI (PTY)",
             "#agents-activity-box": "Terminal CLI (PTY)",
             "#agents-log-box": "Log de Task",
             "#git-files-box": "Cambios en Workspace (Git)",
             "#git-commits-box": "Commits Recientes",
             "#git-diff-box": "Diff del Archivo Seleccionado",
-            "#rag-results-box": "Resultados RAG (aos context)",
-            "#gotchas-box": "Gotchas Prioritarios",
-            "#doctor-box": "Auditoría Harness (aos doctor)",
-            "#lessons-box": "Lecciones (LEDGER.md)",
-            "#knowledge-detail-box": "Detalle Técnico",
             "#runner-output-box": "Salida de Ejecución en Vivo",
             "#kpi-tok-in": "Input Nuevo",
             "#kpi-tok-cache": "Cache Read",
             "#kpi-tok-out": "Output & Thinking",
             "#kpi-tok-ctx": "Contexto & Harness",
-            "#tokens-cat-box": "Qué Gasta Más (por Categoría)",
+            "#tokens-breakdown-box": "Desglose · Categoría",
             "#tokens-tools-box": "Top Tools Consumidoras",
             "#tokens-sessions-box": "Consumo por Sesión",
             "#tokens-harness-box": "Peso del Harness .aos/ (est.)",
         }
         for selector, title in titles.items():
             self.query_one(selector).border_title = title
-        legend = "[bold #d9b15f]CC[/] Claude Code  [bold #8aa8cc]AG[/] Antigravity"
+        self.query_one("#top-bar").border_subtitle = (
+            "[#b89146]▪[/][#537195]▪[/][#844747]▪[/][#5b635d]▪[/] "
+            "[bold #d9b15f]?[/] [dim]Controles[/] · "
+            "[bold #d9b15f]^p[/] [dim]Paleta[/] · "
+            "[bold #c46a6a]q[/] [dim]Salir[/]"
+        )
+        self.query_one("#dash-feed-box").border_subtitle = "[dim]z Zoom[/]"
+        legend = "[bold #d9b15f]CC[/] Claude  [bold #8aa8cc]AG[/] Agy"
         self.query_one("#agents-sessions-box").border_subtitle = legend
         self.query_one("#tokens-sessions-box").border_subtitle = legend
-        self.query_one("#agents-tasks-box").border_subtitle = legend + "  [bold #9aa59c]TUI[/] Consola"
 
     def _init_tables(self) -> None:
         specs = [
             ("#dash-phases-table", ("Estado", "Fase / Subtarea")),
             ("#dash-agents-table", ("", "Sesión / Task", "Estado", "Act.")),
             ("#plans-table", ("Tipo", "Archivo", "Info")),
-            ("#agents-sessions-table", ("", "Sesión", "Estado", "Act.")),
-            ("#agents-tasks-table", ("", "Task", "Estado", "Hora")),
+            ("#agents-sessions-table", ("", "Sesión", "Act.")),
+            ("#agents-tasks-table", ("Task", "Est.", "Hora")),
             ("#git-files-table", ("Flag", "Archivo")),
-            ("#rag-results-table", ("Tipo", "Score", "Documento › Sección")),
-            ("#gotchas-table", ("Gravedad", "Gotcha", "Fecha")),
-            ("#doctor-table", ("Nivel", "Área", "Resumen")),
-            ("#lessons-table", ("Fecha", "Lección")),
             ("#tokens-cat-table", ("Categoría", "Input", "Output", "Total", "%", "Uso")),
+            ("#tokens-models-table", ("Modelo", "Turnos", "Input", "Output", "%", "Uso")),
             ("#tokens-tools-table", ("Tool", "Calls", "Input", "Output", "%", "Uso")),
             ("#tokens-sessions-table", ("", "Sesión", "In", "Cache", "Out", "Ctx", "$")),
+            ("#tokens-modules-table", ("Módulo / Ruta", "Touch", "Input", "Output", "%", "Uso")),
             ("#tokens-harness-table", ("Área", "Clase", "Arch.", "~Tokens")),
         ]
         for selector, cols in specs:
@@ -743,7 +772,7 @@ class AosTuiApp(App):
         newly_pending = self.alerts.process_sessions(list(self._sessions_by_key.values()))
         for psess in newly_pending:
             reason = psess.pending_reason or "Esperando acción en terminal"
-            self.notify(f"⚠ PENDING ({psess.title}): {reason}", severity="warning", timeout=5.0)
+            self.notify(f"! PENDING ({psess.title}): {reason}", severity="warning", timeout=5.0)
         if changed:
             if isinstance(self.screen, ZoomScreen):
                 try:
@@ -761,26 +790,43 @@ class AosTuiApp(App):
     def _apply_agent_right_mode(self) -> None:
         try:
             term = self._main_query("#agent-terminal-pane", AgentTerminalWidget)
-            act_log = self._main_query("#agents-activity-log", RichLog)
+            right_box = self._main_query("#agents-right-box")
             box = self._main_query("#agents-activity-box")
+            graph_box = self._main_query("#agents-graph-box")
+            timeline_box = self._main_query("#agents-timeline-box")
             log_box = self._main_query("#agents-log-box")
             mode = self._agent_right_mode
             is_term = mode == "terminal"
             is_graph = mode == "graph"
             is_log = mode == "log"
-            box.display = not is_log
-            log_box.display = is_log
-            term.display = is_term
-            act_log.display = not is_term and not is_log
+            # In the 3-column amux layout, all panels stay visible simultaneously!
+            box.display = True
+            log_box.display = True
+            term.display = True
+            graph_box.display = True
+            timeline_box.display = True
+            # Highlight the active sub-panel border and sync border_title for Zoom / focus feedback
+            graph_box.set_class(is_graph, "-focused-pane")
+            timeline_box.set_class(mode == "inspector", "-focused-pane")
+            log_box.set_class(is_log, "-focused-pane")
             if is_term:
-                box.border_title = "Terminal CLI (PTY)"
-                box.border_subtitle = "Enter conectar · Ctrl+Z Zoom · Ctrl+G salir"
+                title = "Terminal CLI (PTY)"
+                subtitle = "Enter conectar · Ctrl+Z Zoom · Ctrl+G salir"
             elif is_graph:
-                box.border_title = "Grafo de Subagentes"
-                box.border_subtitle = "g alternar · z Zoom"
-            elif not is_log:
-                box.border_title = "Timeline & Detalle"
-                box.border_subtitle = "z Zoom"
+                title = "Grafo de Subagentes"
+                subtitle = "g alternar · z Zoom"
+            elif is_log:
+                title = log_box.border_title or "Log de Task"
+                subtitle = "z Zoom"
+            else:
+                title = "Timeline & Detalle"
+                subtitle = "z Zoom"
+            box.border_title = title
+            box.border_subtitle = subtitle
+            right_box.border_title = "Terminal CLI (PTY)"
+            right_box.border_subtitle = "Enter conectar · Ctrl+Z Zoom · Ctrl+G salir"
+            graph_box.border_subtitle = "g foco · z Zoom"
+            timeline_box.border_subtitle = "z Zoom"
             pill_map = {
                 "#btn-view-terminal": "terminal",
                 "#btn-view-inspector": "inspector",
@@ -794,9 +840,8 @@ class AosTuiApp(App):
                     pass
             self._last_session_sig = None
             self._render_selected_session()
-            if is_log:
-                self._last_task_tail_sig = None
-                self._render_selected_task()
+            self._last_task_tail_sig = None
+            self._render_selected_task()
             self._update_agent_action_buttons()
             term.refresh_viewport()
         except NoMatches:
@@ -854,11 +899,11 @@ class AosTuiApp(App):
         try:
             btn_voice = self._main_query("#btn-agent-voice", Button)
             if speaking:
-                btn_voice.label = f"🔊 Hablando (+{queued})" if queued > 0 else "🔊 Hablando…"
+                btn_voice.label = f"» Hablando (+{queued})" if queued > 0 else "» Hablando…"
             elif voice_on:
-                btn_voice.label = "🎤 Voz ON"
+                btn_voice.label = "Voz ON"
             else:
-                btn_voice.label = "🎤 Voz"
+                btn_voice.label = "Voz"
             btn_voice.set_class(voice_on and not speaking, "-voice-on")
             btn_voice.set_class(speaking, "-voice-speaking")
         except NoMatches:
@@ -951,7 +996,20 @@ class AosTuiApp(App):
         self.notify(f"Monitor {state}", timeout=2.0)
 
     def action_show_help(self) -> None:
-        self.push_screen(HelpScreen())
+        def _on_menu_choice(action_name: Optional[str]) -> None:
+            if not action_name:
+                return
+            if action_name == "run_doctor":
+                self._start_aos_command("doctor", ["doctor"])
+                return
+            if action_name == "quit":
+                self.exit()
+                return
+            handler = getattr(self, f"action_{action_name}", None)
+            if callable(handler):
+                handler()
+
+        self.push_screen(HelpScreen(), callback=_on_menu_choice)
 
     def action_cycle_theme(self) -> None:
         old_cls = _THEMES[self._theme_idx]
@@ -971,17 +1029,16 @@ class AosTuiApp(App):
             text = path.read_text(encoding="utf-8", errors="replace") if path.is_file() else ""
             return path.name, text, True
         if tab == "tab-git" and self._selected_git_path:
-            diff_text = read_git_file_diff(self.project_root, self._selected_git_path, max_lines=1000)
-            md_path = self.project_root / self._selected_git_path
-            if md_path.suffix.lower() == ".md" and md_path.is_file():
-                doc = md_path.read_text(encoding="utf-8", errors="replace")
-                body = f"## Cambios\n\n{markdown_diff(diff_text, doc)}\n\n---\n\n## Documento\n\n{doc}"
-                return f"Git Diff · {self._selected_git_path}", body, True
+            ch = self._git_changes_by_path.get(self._selected_git_path)
+            orig = ch.orig_path if ch is not None else ""
+            diff_text = read_git_file_diff(self.project_root, self._selected_git_path, max_lines=1000, orig_path=orig)
+            title_path = f"{orig} → {self._selected_git_path}" if orig else self._selected_git_path
+            zoom_w = max(60, int(self.size.width * 0.88) - 6) if self.size.width > 0 else 110
             out = Text()
-            for ln in format_diff_lines(diff_text):
+            for ln in format_diff_lines(diff_text, rel_path=self._selected_git_path, max_width=zoom_w):
                 out.append_text(ln)
                 out.append("\n")
-            return f"Git Diff · {self._selected_git_path}", out, False
+            return f"Git Diff · {title_path}", out, False
         if tab == "tab-agents":
             if self._agent_right_mode == "graph" and focused_id not in ("agents-tasks-table", "agents-task-log"):
                 sess = self._sessions_by_key.get(self._selected_session_key or "")
@@ -1031,58 +1088,6 @@ class AosTuiApp(App):
                 out.append_text(format_output_line(ln))
                 out.append("\n")
             return f"Consola · {job.title}", out, False
-        if tab == "tab-knowledge" and self.snapshot:
-            kmode = self._knowledge_mode
-            if kmode == "gotchas":
-                g = self._gotchas_by_key.get(self._selected_gotcha_key or "")
-                if g:
-                    g_path = self.project_root / ".aos" / "knowledge" / "gotchas" / g["filename"]
-                    body = g_path.read_text(encoding="utf-8", errors="replace") if g_path.is_file() else g["title"]
-                    if body.startswith("---"):
-                        parts = body.split("\n---", 1)
-                        if len(parts) == 2:
-                            body = parts[1].lstrip("\r\n")
-                    header = f"> **{g['severity'].upper()}** · `{g['filename']}` · {g['date']}\n\n"
-                    return f"Gotcha · {g['filename']}", header + body, True
-            elif kmode == "rag":
-                hit = self._rag_hits_by_key.get(self._selected_rag_key or "")
-                if hit is not None:
-                    out = Text()
-                    out.append_text(kind_text(hit.kind))
-                    out.append(f"  {hit.title}", style="bold #f8fafc")
-                    if hit.section:
-                        out.append(f" › {hit.section}", style="#8aa8cc")
-                    out.append(f"\nRuta: {hit.path}  ·  Score: {hit.score:.4f}\n\n", style="#64748b")
-                    out.append((hit.snippet or "(Sin extracto)").strip(), style="#e2e8f0")
-                    return f"RAG · {hit.title}", out, False
-            elif kmode == "health":
-                out = Text()
-                f = self._doctor_by_key.get(self._selected_doctor_key or "")
-                if f is not None:
-                    out.append("Hallazgo seleccionado\n", style="bold #d9b15f")
-                    out.append("  ")
-                    out.append_text(level_text(f.level))
-                    out.append(f"  {f.area}\n  {f.message}\n\n", style="#e2e8f0")
-                out.append("Todos los hallazgos (aos doctor)\n", style="bold #8aa8cc")
-                for finding in self.snapshot.doctor_findings:
-                    out.append("  ")
-                    out.append_text(level_text(finding.level))
-                    out.append(f"  {finding.area}  ", style="bold #f8fafc")
-                    out.append(f"{finding.message}\n", style="#cbd5e1")
-                out.append("\nAdaptación Nativa (adapt-native)\n", style="bold #8aa8cc")
-                for tool, state in self.snapshot.native_tools.items():
-                    out.append(f"  ● {tool:<14} {state}\n", style="#34d399" if "día" in state.lower() else "#fbbf24")
-                if self.snapshot.missing_deps:
-                    out.append("\nDependencias opcionales faltantes\n", style="bold #fbbf24")
-                    for name, hint in self.snapshot.missing_deps:
-                        out.append(f"  • {name:<10} {hint}\n", style="#94a3b8")
-                return "Salud del Harness · Nativos · Dependencias", out, False
-            elif kmode == "lessons":
-                lesson = self._lessons_by_key.get(self._selected_lesson_key or "")
-                if lesson:
-                    return "Lección (LEDGER.md)", format_lesson_detail(lesson), False
-            out = format_knowledge_zoom(self._rag_last, self.snapshot.doctor_findings, self.snapshot.gotchas)
-            return "RAG & Salud del Harness", out, False
 
         if tab == "tab-tokens" and self.snapshot:
             tok = self.snapshot.tokens
@@ -1314,10 +1319,6 @@ class AosTuiApp(App):
         self._refresh_worker(force_slow=True, force_deps=True)
         self.notify("Snapshot actualizado", timeout=1.5)
 
-    def action_focus_rag(self) -> None:
-        self.action_switch_tab("tab-knowledge")
-        self.query_one("#rag-input", Input).focus()
-
     def action_run_verify(self) -> None:
         self._start_aos_command("verify", ["verify"])
 
@@ -1333,9 +1334,42 @@ class AosTuiApp(App):
     def action_run_refresh_cmd(self) -> None:
         self._start_aos_command("refresh", ["refresh"])
 
+    def _set_tokens_breakdown_mode(self, mode: str) -> None:
+        if mode not in ("cat", "models", "modules"):
+            return
+        self._tokens_breakdown_mode = mode
+        self._apply_tokens_breakdown_mode()
+
+    def _apply_tokens_breakdown_mode(self) -> None:
+        mode = self._tokens_breakdown_mode
+        titles = {
+            "cat": "Desglose · Categoría",
+            "models": "Desglose · Modelo",
+            "modules": "Desglose · Módulo",
+        }
+        try:
+            self._main_query("#tokens-breakdown-box").border_title = titles.get(mode, "Desglose")
+            self._main_query("#tokens-cat-table").display = mode == "cat"
+            self._main_query("#tokens-models-table").display = mode == "models"
+            self._main_query("#tokens-modules-table").display = mode == "modules"
+            self._main_query("#btn-tok-cat", Button).set_class(mode == "cat", "-active")
+            self._main_query("#btn-tok-models", Button).set_class(mode == "models", "-active")
+            self._main_query("#btn-tok-modules", Button).set_class(mode == "modules", "-active")
+        except NoMatches:
+            pass
+
     @on(Button.Pressed)
     def handle_runner_buttons(self, event: Button.Pressed) -> None:
         bid = event.button.id
+        if bid == "btn-tok-cat":
+            self._set_tokens_breakdown_mode("cat")
+            return
+        if bid == "btn-tok-models":
+            self._set_tokens_breakdown_mode("models")
+            return
+        if bid == "btn-tok-modules":
+            self._set_tokens_breakdown_mode("modules")
+            return
         if bid == "btn-view-terminal":
             self._set_agent_right_mode("terminal")
             return
@@ -1353,18 +1387,6 @@ class AosTuiApp(App):
             return
         if bid == "btn-tasks-filter-all":
             self._set_tasks_filter("all")
-            return
-        if bid == "btn-know-rag":
-            self._set_knowledge_mode("rag")
-            return
-        if bid == "btn-know-gotchas":
-            self._set_knowledge_mode("gotchas")
-            return
-        if bid == "btn-know-health":
-            self._set_knowledge_mode("health")
-            return
-        if bid == "btn-know-lessons":
-            self._set_knowledge_mode("lessons")
             return
         if bid == "btn-agent-attach":
             self.action_attach_agent_pty()
@@ -1390,11 +1412,6 @@ class AosTuiApp(App):
         if bid in mapping:
             label, args = mapping[bid]
             self._start_aos_command(label, args)
-
-    @on(Input.Submitted, "#rag-input")
-    def handle_rag_submit(self, event: Input.Submitted) -> None:
-        self._set_knowledge_mode("rag")
-        self._rag_worker(event.value.strip())
 
     @on(Input.Submitted, "#agent-prompt-input")
     def handle_agent_prompt_submit(self, event: Input.Submitted) -> None:
@@ -1505,54 +1522,6 @@ class AosTuiApp(App):
     def handle_git_file_highlighted(self, event: DataTable.RowHighlighted) -> None:
         self._on_git_row(event.row_key)
 
-    def _on_knowledge_row(self, kind: str, row_key: Any) -> None:
-        if not self.is_mounted or not self.screen_stack:
-            return
-        key = str(row_key.value)
-        if kind == "rag" and key in self._rag_hits_by_key:
-            self._selected_rag_key = key
-        elif kind == "gotchas" and key in self._gotchas_by_key:
-            self._selected_gotcha_key = key
-        elif kind == "health" and key in self._doctor_by_key:
-            self._selected_doctor_key = key
-        elif kind == "lessons" and key in self._lessons_by_key:
-            self._selected_lesson_key = key
-        else:
-            return
-        self._render_knowledge_detail()
-
-    @on(DataTable.RowSelected, "#rag-results-table")
-    def handle_rag_row_selected(self, event: DataTable.RowSelected) -> None:
-        self._on_knowledge_row("rag", event.row_key)
-
-    @on(DataTable.RowHighlighted, "#rag-results-table")
-    def handle_rag_row_highlighted(self, event: DataTable.RowHighlighted) -> None:
-        self._on_knowledge_row("rag", event.row_key)
-
-    @on(DataTable.RowSelected, "#gotchas-table")
-    def handle_gotcha_row_selected(self, event: DataTable.RowSelected) -> None:
-        self._on_knowledge_row("gotchas", event.row_key)
-
-    @on(DataTable.RowHighlighted, "#gotchas-table")
-    def handle_gotcha_row_highlighted(self, event: DataTable.RowHighlighted) -> None:
-        self._on_knowledge_row("gotchas", event.row_key)
-
-    @on(DataTable.RowSelected, "#doctor-table")
-    def handle_doctor_row_selected(self, event: DataTable.RowSelected) -> None:
-        self._on_knowledge_row("health", event.row_key)
-
-    @on(DataTable.RowHighlighted, "#doctor-table")
-    def handle_doctor_row_highlighted(self, event: DataTable.RowHighlighted) -> None:
-        self._on_knowledge_row("health", event.row_key)
-
-    @on(DataTable.RowSelected, "#lessons-table")
-    def handle_lesson_row_selected(self, event: DataTable.RowSelected) -> None:
-        self._on_knowledge_row("lessons", event.row_key)
-
-    @on(DataTable.RowHighlighted, "#lessons-table")
-    def handle_lesson_row_highlighted(self, event: DataTable.RowHighlighted) -> None:
-        self._on_knowledge_row("lessons", event.row_key)
-
     @work(thread=True, exclusive=True, group="telemetry")
     def _refresh_worker(self, force_slow: bool = False, force_deps: bool = False) -> None:
         self._refreshing = True
@@ -1644,7 +1613,7 @@ class AosTuiApp(App):
         newly_pending = self.alerts.process_sessions(snap.sessions)
         for psess in newly_pending:
             reason = psess.pending_reason or "Esperando aprobación o respuesta"
-            self.notify(f"⚠ PENDING ({psess.title}): {reason}", severity="warning", timeout=5.0)
+            self.notify(f"! PENDING ({psess.title}): {reason}", severity="warning", timeout=5.0)
 
         # CA-6: Speak assistant response when `/voice` is active on a session
         if not self.alerts.muted:
@@ -1655,7 +1624,6 @@ class AosTuiApp(App):
             "tab-plans",
             "tab-agents",
             "tab-git",
-            "tab-knowledge",
             "tab-tokens",
         }
         self._dirty_tabs.update(all_tabs)
@@ -1666,9 +1634,6 @@ class AosTuiApp(App):
             self._sync_tab(active_tab, snap)
         except NoMatches:
             return
-        if not self._rag_initialized:
-            self._rag_initialized = True
-            self._rag_worker("")
 
     def _sync_tab(self, tab_id: str, snap: TelemetrySnapshot) -> None:
         """Lazily update only the requested tab (`CA-1`)."""
@@ -1684,8 +1649,6 @@ class AosTuiApp(App):
                 self._update_agents_tab(snap)
             elif tab_id == "tab-git":
                 self._update_git_tab(snap)
-            elif tab_id == "tab-knowledge":
-                self._update_knowledge_tab(snap)
             elif tab_id == "tab-tokens":
                 self._update_tokens_tab(snap)
         except NoMatches:
@@ -1709,7 +1672,8 @@ class AosTuiApp(App):
         info = Text(no_wrap=True, overflow="ellipsis")
 
         info.append("   AOS version:  ", style="#64748b")
-        info.append(VERSION, style="bold #f8fafc")
+        info.append(f"v{VERSION}  ", style="bold #f8fafc")
+        info.append_text(state_badge(snap.status_report.state))
         if self._paused:
             info.append("  || PAUSADO", style="bold #fbbf24")
         elif self._runner_busy:
@@ -1718,7 +1682,7 @@ class AosTuiApp(App):
             info.append("  [MUTE]", style="bold #94a3b8")
         pending_list = [s for s in snap.sessions if s.status == "pending"]
         if pending_list:
-            info.append(f"  ⚠ {len(pending_list)} PENDING", style="bold #0b1120 on #fbbf24")
+            info.append(f"  ! {len(pending_list)} PENDING", style="bold #0b1120 on #fbbf24")
         info.append(f"  ·  {ts_str}\n", style="#94a3b8")
 
         info.append("Working folder:  ", style="#64748b")
@@ -1726,7 +1690,12 @@ class AosTuiApp(App):
 
         info.append("    Git branch:  ", style="#64748b")
         if snap.git.available:
-            info.append(_clip_right(snap.git.branch, val_max) + "\n", style="bold #34d399")
+            info.append("⎇ ", style="#34d399")
+            info.append(_clip_right(snap.git.branch, max(8, val_max - 14)), style="bold #34d399")
+            if snap.git.clean:
+                info.append("  ·  ✓ limpio\n", style="#64748b")
+            else:
+                info.append(f"  ·  ● {len(snap.git.changes)} cambio(s)\n", style="#d9b15f")
         else:
             info.append("(sin git)\n", style="#64748b")
 
@@ -1734,7 +1703,7 @@ class AosTuiApp(App):
         if snap.status_report.plan:
             p = snap.status_report.plan
             plan_txt = f"{p.path.name} ({p.done}/{p.total})"
-            info.append(_clip_right(plan_txt, val_max), style="#8aa8cc")
+            info.append(_clip_right(plan_txt, val_max), style="bold #8aa8cc")
         else:
             info.append("(ninguno)", style="#64748b")
 
@@ -1742,7 +1711,13 @@ class AosTuiApp(App):
 
     def _card_inner_width(self, selector: str) -> int:
         w = self._main_query(selector).size.width
-        return max(18, w - 4) if w > 0 else 28
+        if w > 0:
+            return max(18, w - 4)
+        # Lazy-mounted tabs have width=0 on first activation frame; estimate from screen width.
+        screen_w = self.size.width if self.size.width > 0 else 120
+        if selector.startswith("#kpi-"):
+            return max(18, ((screen_w - 7) // 4) - 4)
+        return max(18, (screen_w * 2 // 5) - 6)
 
     def _update_overview(self, snap: TelemetrySnapshot) -> None:
         self._main_query("#kpi-plan", Static).update(format_kpi_plan(snap, self._card_inner_width("#kpi-plan")))
@@ -1803,6 +1778,8 @@ class AosTuiApp(App):
             ))
         if not agent_rows:
             agent_rows.append((None, (Text("·", style="#64748b"), "Sin sesiones o tasks activas detectadas", "-", "-")))
+        total_act = len(snap.sessions) + len(combined_tasks)
+        self._main_query("#dash-agents-box").border_title = f"Sesiones & Tasks ({total_act})"
         self._sync_table("#dash-agents-table", agent_rows)
 
     def _update_plans_tab(self, snap: TelemetrySnapshot) -> None:
@@ -1811,24 +1788,40 @@ class AosTuiApp(App):
         rows: List[Tuple[Optional[str], Sequence[Any]]] = []
 
         def _short(name: str) -> str:
-            return name if len(name) <= 22 else name[:21] + "…"
+            return name if len(name) <= 19 else name[:18] + "…"
 
         for p in snap.active_plans:
             key = f"plan:{p.path.name}"
             self._doc_paths[key] = p.path
-            rows.append((key, (Text("PLAN", style="bold #fbbf24"), _short(p.path.name), f"{p.done}/{p.total}")))
+            rows.append((key, (Text("PLAN", style="bold #d9b15f"), _short(p.path.name), f"{p.done}/{p.total}")))
         for spec in snap.specs:
             key = f"spec:{spec.path.name}"
             self._doc_paths[key] = spec.path
-            rows.append((key, (Text(spec.kind.upper(), style="bold #38bdf8"), _short(spec.path.name), spec.status)))
+            st_lbl = "aprob." if spec.status.lower() == "approved" else spec.status[:7]
+            rows.append((key, (Text(spec.kind.upper(), style="bold #8aa8cc"), _short(spec.path.name), st_lbl)))
         for adr in snap.adrs:
             key = f"adr:{adr.name}"
             self._doc_paths[key] = adr
-            rows.append((key, (Text("ADR", style="bold #a78bfa"), _short(adr.name), "vigente")))
+            rows.append((key, (Text("ADR", style="bold #9aa59c"), _short(adr.name), "ok")))
+        for g in snap.gotchas:
+            gpath = Path(g["path"])
+            if gpath.is_file():
+                key = f"gotcha:{g['filename']}"
+                self._doc_paths[key] = gpath
+                sev = (g.get("severity") or "med").lower()
+                sev_col = "#c46a6a" if sev in ("critical", "high") else "#d9b15f"
+                rows.append((key, (Text("GOTCHA", style=f"bold {sev_col}"), _short(g["filename"]), sev[:6])))
+        ledger_path = self.project_root / ".aos" / "knowledge" / "lessons" / "LEDGER.md"
+        if ledger_path.is_file():
+            key = "ledger:LEDGER.md"
+            self._doc_paths[key] = ledger_path
+            rows.append((key, (Text("LEDGER", style="bold #5ec49b"), "LEDGER.md", f"{len(snap.lessons)} lec")))
         for arch in snap.archived_plans[:15]:
             key = f"arch:{arch.name}"
             self._doc_paths[key] = arch
-            rows.append((key, (Text("ARCH", style="#64748b"), _short(arch.name), "archivo")))
+            rows.append((key, (Text("ARCH", style="#64748b"), _short(arch.name), "arch.")))
+
+        self._main_query("#plans-list-box").border_title = f"Documentos .aos/ ({len(rows)})"
 
         if prev_key and prev_key in self._doc_paths:
             self._selected_doc_key = prev_key
@@ -1861,11 +1854,9 @@ class AosTuiApp(App):
         except ValueError:
             rel_path = str(path)
 
-        summary = Text(no_wrap=True, overflow="ellipsis")
-        summary.append(path.name, style="bold #8aa8cc")
-        summary.append("  ·  ", style="#475569")
-        summary.append(rel_path, style="#94a3b8")
-        self._main_query("#plans-summary-bar", Static).update(summary)
+        doc_scroll = self._main_query("#plans-doc-scroll")
+        doc_scroll.border_title = path.name
+        doc_scroll.border_subtitle = rel_path
         self._main_query("#plans-markdown", Markdown).update(content)
 
     def _update_agents_tab(self, snap: TelemetrySnapshot) -> None:
@@ -1885,23 +1876,34 @@ class AosTuiApp(App):
                 combined_sessions.insert(0, nsess)
                 seen_keys.add(skey)
 
+        seen_title_tool: Dict[Tuple[str, str], int] = {}
         for sess in combined_sessions:
             skey = f"{sess.tool}:{sess.session_id}"
             self._sessions_by_key[skey] = sess
-            title_txt = " ".join(sess.title.split())[:28]
+            raw_title = " ".join(sess.title.split())
+            if raw_title == sess.session_id[:12] and sess.activities:
+                first_act = sess.activities[-1].summary
+                raw_title = f"{sess.session_id[:8]} · {first_act}"
+            title_txt = raw_title[:14]
+            tt_key = (sess.tool, title_txt.lower())
+            seen_title_tool[tt_key] = seen_title_tool.get(tt_key, 0) + 1
+            if seen_title_tool[tt_key] > 1:
+                title_txt = f"{raw_title[:9]} #{sess.session_id[:4]}"
             if self.controller.is_voice_enabled(skey, telemetry_voice_active=sess.voice_active):
-                title_txt = f"🎤 {title_txt}"
+                title_txt = f"~ {title_txt}"
+            st_icon = "!" if sess.status == "pending" else ("▸" if sess.status in ("running", "active", "busy") else ("●" if sess.status == "recent" else "○"))
+            st_color = "#fbbf24" if sess.status == "pending" else ("#34d399" if sess.status in ("running", "active", "busy") else ("#8aa8cc" if sess.status == "recent" else "#64748b"))
+            age_cell = Text(f"{st_icon} {compact_age(sess.updated_at)}", style=st_color)
             sess_rows.append((
                 skey,
                 (
                     agent_badge(sess.tool),
                     Text(title_txt, style="#e2e8f0"),
-                    status_text(sess.status),
-                    Text(compact_age(sess.updated_at), style="#94a3b8"),
+                    age_cell,
                 ),
             ))
         if not sess_rows:
-            sess_rows.append((None, ("-", "Sin sesiones locales para este repo", "-", "-")))
+            sess_rows.append((None, ("-", "Sin sesiones locales", "-")))
 
         if self._selected_session_key not in self._sessions_by_key:
             self._selected_session_key = next(iter(self._sessions_by_key), None)
@@ -1932,6 +1934,7 @@ class AosTuiApp(App):
         try:
             self._main_query("#btn-tasks-filter-session", Button).label = f"Sesión ({sess_count})"
             self._main_query("#btn-tasks-filter-all", Button).label = f"Todas ({all_count})"
+            self._main_query("#agents-tasks-box").border_title = f"Tasks de Sesión ({sess_count})"
         except NoMatches:
             pass
 
@@ -1942,24 +1945,18 @@ class AosTuiApp(App):
             if tkey in self._tasks_by_key:
                 tkey = f"{tkey}:{idx}"
             self._tasks_by_key[tkey] = task
-            label = Text(re.sub(r"\.log$", "", task.title or task.id)[:28], style="#e2e8f0")
-            if self._tasks_filter_mode == "all" and task.session_id and task.agent != "tui-runner":
-                label.append(f"  {task.session_id[:6]}", style="#475569")
+            label = Text(re.sub(r"\.log$", "", task.title or task.id)[:13], style="#e2e8f0")
             task_rows.append((
                 tkey,
                 (
-                    agent_badge(task.agent),
                     label,
-                    status_text(task.status),
+                    status_icon_text(task.status),
                     Text(format_task_time_compact(task.started_at, task.updated_at), style="#94a3b8"),
                 ),
             ))
         if not task_rows:
-            if self._tasks_filter_mode == "session" and all_count > 0:
-                empty_msg = f"Sin tasks en esta sesión ({all_count} en Todas)"
-            else:
-                empty_msg = "Sin tasks en background"
-            task_rows.append((None, ("-", empty_msg, "-", "-")))
+            empty_msg = "Sin tasks en esta sesión"
+            task_rows.append((None, (empty_msg, "-", "-")))
 
         if self._selected_task_key not in self._tasks_by_key:
             self._selected_task_key = next(iter(self._tasks_by_key), None)
@@ -2002,6 +1999,25 @@ class AosTuiApp(App):
         self._main_query("#agents-session-summary", Static).update(
             format_session_detail_summary(sess, voice_enabled=voice_on, compact=is_compact)
         )
+        # Put active session summary directly on the center Terminal border title and hide the inner summary bar unless pending
+        try:
+            right_box = self._main_query("#agents-right-box")
+            summary_widget = self._main_query("#agents-session-summary", Static)
+            if sess is not None:
+                tag = "CC" if sess.tool == "claude-code" else "AG"
+                short_t = " ".join(sess.title.split())[:28]
+                if sess.status == "pending" and sess.pending_reason:
+                    right_box.border_title = f"Terminal CLI · {tag} {short_t} (! PENDING: {sess.pending_reason[:34]})"
+                else:
+                    right_box.border_title = f"Terminal CLI · {tag} {short_t} ({sess.status})"
+                # Keep PTY height stable when a live terminal is active: pending prompt is already visible inside PTY
+                pty_active_view = bool(live_pty is not None and live_pty.alive and mode == "terminal")
+                summary_widget.display = bool((sess.status == "pending" or sess.pending_reason) and not pty_active_view)
+            else:
+                right_box.border_title = "Terminal CLI (PTY)"
+                summary_widget.display = False
+        except NoMatches:
+            pass
         try:
             term = self._main_query("#agent-terminal-pane", AgentTerminalWidget)
             if live_pty is not None:
@@ -2033,29 +2049,31 @@ class AosTuiApp(App):
                         preview.append(" sobre la sesión o clic en ", style="#64748b")
                         preview.append("CLI", style="bold #d9b15f")
                         preview.append(" para abrir el PTY interactivo.\n", style="#64748b")
-                        preview.append("  • Usa las pestañas ", style="#64748b")
-                        preview.append("Timeline · Grafo · Log", style="#cbd5e1")
-                        preview.append(" arriba para inspeccionar sin conectar.\n", style="#64748b")
+                        preview.append("  • ", style="#64748b")
+                        preview.append("Grafo · Timeline", style="#cbd5e1")
+                        preview.append(" a la izquierda · ", style="#64748b")
+                        preview.append("Tasks · Log", style="#cbd5e1")
+                        preview.append(" a la derecha.\n", style="#64748b")
                 else:
                     preview.append("\n  Selecciona una sesión a la izquierda o pulsa '+ Nueva'.\n", style="#64748b")
                 term.update(preview)
         except NoMatches:
             pass
         log = self._main_query("#agents-activity-log", RichLog)
+        graph_log = self._main_query("#agents-graph-log", RichLog)
         log.clear()
+        graph_log.clear()
         if not sess:
             return
-        if mode == "graph":
-            log.write(
-                format_subagent_graph(
-                    sess,
-                    list(self._sessions_by_key.values()),
-                    list(self._all_tasks),
-                )
+        graph_log.write(
+            format_subagent_graph(
+                sess,
+                list(self._sessions_by_key.values()),
+                list(self._all_tasks),
             )
-            return
+        )
         if not sess.activities:
-            log.write(Text("Sin eventos recientes. Escribe abajo para enviar un prompt a esta sesión.", style="#64748b"))
+            log.write(Text("Sin eventos recientes en esta sesión.", style="#64748b"))
             return
         for item in sess.activities:
             log.write(format_activity_row(item))
@@ -2063,12 +2081,15 @@ class AosTuiApp(App):
     def _render_selected_task(self) -> None:
         task = self._tasks_by_key.get(self._selected_task_key or "")
         box = self._main_query("#agents-log-box")
+        right_box = self._main_query("#agents-right-box")
         log = self._main_query("#agents-task-log", RichLog)
         if not task:
             box.border_title = "Log de Task"
+            if self._agent_right_mode == "log":
+                right_box.border_title = "Log de Task"
             if self._last_task_tail_sig is not None or log.lines == []:
                 log.clear()
-                log.write(Text("Selecciona una task a la izquierda para inspeccionar su log en vivo.", style="#64748b"))
+                log.write(Text("Selecciona una task arriba para inspeccionar su log en vivo.", style="#64748b"))
                 self._last_task_tail_sig = None
             return
         lines = list(task.tail_lines)
@@ -2085,7 +2106,10 @@ class AosTuiApp(App):
         if sig == self._last_task_tail_sig:
             return
         self._last_task_tail_sig = sig
-        box.border_title = format_task_log_header(task)
+        hdr_title = format_task_log_header(task)
+        box.border_title = hdr_title
+        if self._agent_right_mode == "log":
+            right_box.border_title = hdr_title
         log.clear()
         for line in lines:
             log.write(format_output_line(line))
@@ -2186,15 +2210,35 @@ class AosTuiApp(App):
 
     def _update_git_tab(self, snap: TelemetrySnapshot) -> None:
         git_rows: List[Tuple[Optional[str], Sequence[Any]]] = []
+        self._git_changes_by_path.clear()
         if not snap.git.available:
             git_rows.append((None, ("-", "No es un repositorio Git")))
         elif not snap.git.changes:
             git_rows.append((None, (Text("✓", style="bold #34d399"), "Árbol de trabajo limpio")))
         else:
             for ch in snap.git.changes:
+                self._git_changes_by_path[ch.path] = ch
                 code_str = ch.code.strip() or "?"
-                color = "#34d399" if "?" in code_str or "A" in code_str else ("#f87171" if "D" in code_str else "#fbbf24")
-                git_rows.append((ch.path, (Text(code_str, style=f"bold {color}"), ch.path)))
+                if "U" in code_str or code_str in ("AA", "DD"):
+                    color = "#c46a6a"
+                    flag_txt = f"!{code_str}"
+                elif "R" in code_str or "C" in code_str:
+                    color = "#8aa8cc"
+                    flag_txt = code_str
+                elif "?" in code_str or "A" in code_str:
+                    color = "#5ec49b"
+                    flag_txt = code_str
+                elif "D" in code_str:
+                    color = "#c46a6a"
+                    flag_txt = code_str
+                else:
+                    color = "#d9b15f"
+                    flag_txt = code_str
+                disp_path = f"{ch.orig_path} → {ch.path}" if ch.orig_path else ch.path
+                git_rows.append((ch.path, (Text(flag_txt, style=f"bold {color}"), disp_path)))
+
+        self._main_query("#git-files-box").border_title = f"Cambios en Workspace ({len(snap.git.changes)})"
+        self._main_query("#git-commits-box").border_title = f"Commits Recientes ({len(snap.git.recent_commits)})"
 
         valid_paths = {ch.path for ch in snap.git.changes}
         if self._selected_git_path not in valid_paths:
@@ -2220,243 +2264,51 @@ class AosTuiApp(App):
 
     @work(thread=True, exclusive=True, group="git-diff")
     def _diff_worker(self, rel_path: str) -> None:
-        diff_text = read_git_file_diff(self.project_root, rel_path)
-        self.call_from_thread(self._apply_git_diff, rel_path, diff_text)
+        ch = self._git_changes_by_path.get(rel_path)
+        orig = ch.orig_path if ch is not None else ""
+        code = ch.code if ch is not None else ""
+        diff_text = read_git_file_diff(self.project_root, rel_path, orig_path=orig)
+        self.call_from_thread(self._apply_git_diff, rel_path, diff_text, orig, code)
 
-    def _apply_git_diff(self, rel_path: str, diff_text: str) -> None:
+    def _apply_git_diff(self, rel_path: str, diff_text: str, orig_path: str = "", status_code: str = "") -> None:
         if not self.is_mounted or not self.screen_stack:
             return
-        sig = (rel_path, hash(diff_text))
-        if sig == self._last_diff_sig:
+        # Guard against stale background worker completing after user moved cursor
+        if rel_path != self._selected_git_path:
             return
-        self._last_diff_sig = sig
         try:
             diff_box = self._main_query("#git-diff-box")
-            diff_box.border_title = f"Diff · {rel_path}"
+            diff_log = self._main_query("#git-diff-log", RichLog)
+            avail_w = (diff_log.size.width - 2) if diff_log.size.width > 20 else max(50, int(self.size.width * 0.56) - 6)
+            sig = (rel_path, orig_path, status_code, avail_w, hash(diff_text))
+            if sig == self._last_diff_sig:
+                return
+            self._last_diff_sig = sig
+
+            title_path = f"{orig_path} → {rel_path}" if orig_path else rel_path
+            diff_box.border_title = f"Diff · {title_path}"
             added, removed, hunks = diff_stats(diff_text)
+            kind = classify_diff_kind(diff_text, status_code)
+            lang = "" if kind == "binario" else detect_diff_language(rel_path)
+            sub_parts: List[str] = []
+            if lang:
+                sub_parts.append(f"[bold #8aa8cc]{lang}[/]")
+            if kind:
+                k_col = "#f87171" if kind in ("conflicto", "eliminado", "binario") else ("#38bdf8" if kind in ("renombrado", "copiado", "symlink") else "#34d399")
+                sub_parts.append(f"[bold {k_col}]{kind}[/]")
+            if added or removed or hunks > 0:
+                sub_parts.append(f"[bold #34d399]+{added}[/] [bold #f87171]−{removed}[/]")
             if hunks > 0:
                 h_lbl = "hunk" if hunks == 1 else "hunks"
-                diff_box.border_subtitle = f"[bold #34d399]+{added}[/]  [bold #f87171]−{removed}[/]  [dim]{hunks} {h_lbl} · z Zoom[/]"
-            else:
-                diff_box.border_subtitle = "[dim]z Zoom[/]"
-            diff_log = self._main_query("#git-diff-log", RichLog)
+                sub_parts.append(f"[dim]{hunks} {h_lbl}[/]")
+            sub_parts.append("[dim]z Zoom[/]")
+            diff_box.border_subtitle = " · ".join(sub_parts)
+
             diff_log.clear()
-            md_path = self.project_root / rel_path
-            if md_path.suffix.lower() == ".md" and md_path.is_file():
-                doc = md_path.read_text(encoding="utf-8", errors="replace")
-                diff_log.write(RichMarkdown(markdown_diff(diff_text, doc)), expand=True)
-                return
-            for line_text in format_diff_lines(diff_text):
+            for line_text in format_diff_lines(diff_text, rel_path=rel_path, max_width=avail_w):
                 diff_log.write(line_text)
         except NoMatches:
             pass
-
-    def _set_knowledge_mode(self, mode: str) -> None:
-        if mode not in ("rag", "gotchas", "health", "lessons"):
-            return
-        self._knowledge_mode = mode
-        self._apply_knowledge_mode()
-
-    def _apply_knowledge_mode(self) -> None:
-        mode = self._knowledge_mode
-        boxes = {
-            "#rag-results-box": "rag",
-            "#gotchas-box": "gotchas",
-            "#doctor-box": "health",
-            "#lessons-box": "lessons",
-        }
-        pills = {
-            "#btn-know-rag": "rag",
-            "#btn-know-gotchas": "gotchas",
-            "#btn-know-health": "health",
-            "#btn-know-lessons": "lessons",
-        }
-        for sel, target in boxes.items():
-            try:
-                self._main_query(sel).display = (mode == target)
-            except NoMatches:
-                pass
-        for sel, target in pills.items():
-            try:
-                self._main_query(sel, Button).set_class(mode == target, "-active")
-            except NoMatches:
-                pass
-        self._render_knowledge_detail()
-
-    def _update_knowledge_tab(self, snap: TelemetrySnapshot) -> None:
-        self._gotchas_by_key.clear()
-        gotcha_rows: List[Tuple[Optional[str], Sequence[Any]]] = []
-        for idx, g in enumerate(snap.gotchas):
-            key = f"g:{g['filename']}:{idx}"
-            self._gotchas_by_key[key] = g
-            title_short = g["title"] if len(g["title"]) <= 34 else g["title"][:33] + "…"
-            gotcha_rows.append((key, (severity_text(g["severity"]), title_short, g["date"])))
-        if not gotcha_rows:
-            gotcha_rows.append((None, ("-", "Sin gotchas registrados", "-")))
-        if self._selected_gotcha_key not in self._gotchas_by_key:
-            self._selected_gotcha_key = next(iter(self._gotchas_by_key), None)
-        self._sync_table("#gotchas-table", gotcha_rows, preserve_key=self._selected_gotcha_key)
-
-        self._doctor_by_key.clear()
-        doctor_rows: List[Tuple[Optional[str], Sequence[Any]]] = []
-        for idx, f in enumerate(snap.doctor_findings):
-            key = f"d:{idx}"
-            self._doctor_by_key[key] = f
-            msg_short = f.message if len(f.message) <= 34 else f.message[:33] + "…"
-            doctor_rows.append((key, (level_text(f.level), f.area[:18], msg_short)))
-        if not doctor_rows:
-            doctor_rows.append((None, (Text("OK", style="bold #34d399"), "harness", "0 hallazgos")))
-        if self._selected_doctor_key not in self._doctor_by_key:
-            self._selected_doctor_key = next(iter(self._doctor_by_key), None)
-        self._sync_table("#doctor-table", doctor_rows, preserve_key=self._selected_doctor_key)
-
-        self._lessons_by_key.clear()
-        lesson_rows: List[Tuple[Optional[str], Sequence[Any]]] = []
-        for idx, lesson in enumerate(snap.lessons):
-            key = f"l:{idx}"
-            self._lessons_by_key[key] = lesson
-            date_s, artifact_s, effect_s, _ev = parse_lesson_entry(lesson)
-            clean_summary = f"{artifact_s}: {effect_s}" if artifact_s else effect_s
-            clean_summary = clean_summary.replace("`", "")
-            summary_short = clean_summary if len(clean_summary) <= 38 else clean_summary[:37] + "…"
-            lesson_rows.append((key, (Text(date_s, style="#8aa8cc"), summary_short)))
-        if not lesson_rows:
-            lesson_rows.append((None, ("-", "Sin lecciones en LEDGER.md")))
-        if self._selected_lesson_key not in self._lessons_by_key:
-            self._selected_lesson_key = next(iter(self._lessons_by_key), None)
-        self._sync_table("#lessons-table", lesson_rows, preserve_key=self._selected_lesson_key)
-
-        err_n = sum(1 for f in snap.doctor_findings if f.level == "error")
-        warn_n = sum(1 for f in snap.doctor_findings if f.level == "warn")
-        health_tag = f"{err_n} err" if err_n else (f"{warn_n} warn" if warn_n else f"{len(snap.doctor_findings)} info")
-        try:
-            self._main_query("#btn-know-gotchas", Button).label = f"Gotchas ({len(snap.gotchas)})"
-            self._main_query("#btn-know-health", Button).label = f"Salud & Nativos ({health_tag})"
-            self._main_query("#btn-know-lessons", Button).label = f"Lecciones ({len(snap.lessons)})"
-        except NoMatches:
-            pass
-        self._render_knowledge_detail()
-
-    def _render_knowledge_detail(self) -> None:
-        if not self.is_mounted or not self.screen_stack:
-            return
-        try:
-            box = self._main_query("#knowledge-detail-box")
-            log = self._main_query("#knowledge-detail-log", RichLog)
-        except NoMatches:
-            return
-        log.clear()
-        mode = self._knowledge_mode
-        snap = self.snapshot
-
-        if mode == "rag":
-            hit = self._rag_hits_by_key.get(self._selected_rag_key or "")
-            if hit is not None:
-                box.border_title = f"Fragmento RAG · {hit.kind.upper()} ({hit.score:.2f})"
-                box.border_subtitle = hit.path
-                hdr = Text()
-                hdr.append_text(kind_text(hit.kind))
-                hdr.append(f"  {hit.title}", style="bold #f8fafc")
-                if hit.section:
-                    hdr.append(f" › {hit.section}", style="#8aa8cc")
-                hdr.append(f"\nRuta:  {hit.path}", style="#64748b")
-                hdr.append(f"   ·   Score: {hit.score:.4f}\n", style="#94a3b8")
-                log.write(hdr)
-                snippet = (hit.snippet or "").strip()
-                if snippet:
-                    log.write(Text(snippet, style="#e2e8f0"))
-                else:
-                    log.write(Text("(Sin extracto disponible)", style="#64748b"))
-                return
-
-            box.border_title = "Memoria del Proyecto (aos context)"
-            box.border_subtitle = "↑/↓ navegar · / buscar · z Zoom"
-            info = Text()
-            if self._rag_last is not None:
-                r = self._rag_last
-                info.append("Motor de recuperación:  ", style="bold #94a3b8")
-                info.append(f"{r.mode}", style="bold #8aa8cc")
-                info.append(f"  ({r.indexed_files} archivos indexados en .aos/)\n", style="#cbd5e1")
-                if r.note:
-                    info.append(f"\nEstado: {r.note}\n", style="#fbbf24")
-            info.append("\nQué muestra esta vista:\n", style="bold #d9b15f")
-            info.append(
-                "Simula exactamente el contexto que `aos context` inyecta a un agente "
-                "al iniciar una tarea (gotchas, ADRs, specs PRD/TRD, lecciones y contratos).\n\n",
-                style="#cbd5e1",
-            )
-            info.append("Cómo probarla:\n", style="bold #8aa8cc")
-            info.append("  • Pulsa ", style="#94a3b8")
-            info.append("/", style="bold #d9b15f")
-            info.append(" y escribe un tema técnico (ej. `conpty`, `tokens`, `auth`, `tui`).\n", style="#cbd5e1")
-            info.append("  • Selecciona cualquier fila a la izquierda para leer el fragmento completo.\n", style="#cbd5e1")
-            log.write(info)
-            return
-
-        if mode == "gotchas":
-            g = self._gotchas_by_key.get(self._selected_gotcha_key or "")
-            if not g:
-                box.border_title = "Detalle de Gotcha"
-                box.border_subtitle = ""
-                log.write(Text("Sin gotchas registrados en .aos/knowledge/gotchas/.", style="#64748b"))
-                return
-            box.border_title = f"Gotcha · {g['filename']}"
-            box.border_subtitle = f"{g['severity'].upper()} · {g['date']}"
-            hdr = Text()
-            hdr.append_text(severity_text(g["severity"]))
-            hdr.append(f"  {g['title']}\n", style="bold #f8fafc")
-            hdr.append(f"Archivo: .aos/knowledge/gotchas/{g['filename']}  ·  Fecha: {g['date']}\n", style="#64748b")
-            log.write(hdr)
-            g_path = self.project_root / ".aos" / "knowledge" / "gotchas" / g["filename"]
-            if g_path.is_file():
-                body = g_path.read_text(encoding="utf-8", errors="replace")
-                if body.startswith("---"):
-                    parts = body.split("\n---", 1)
-                    if len(parts) == 2:
-                        body = parts[1].lstrip("\r\n")
-                log.write(RichMarkdown(body), expand=True)
-            return
-
-        if mode == "health":
-            box.border_title = "Salud del Harness · Nativos · Dependencias"
-            box.border_subtitle = "aos doctor + adapt-native"
-            f = self._doctor_by_key.get(self._selected_doctor_key or "")
-            if f is not None:
-                ft = Text()
-                ft.append("Hallazgo seleccionado\n", style="bold #d9b15f")
-                ft.append("  ")
-                ft.append_text(level_text(f.level))
-                ft.append(f"  {f.area}\n", style="bold #f8fafc")
-                ft.append(f"  {f.message}\n\n", style="#e2e8f0")
-                log.write(ft)
-            if snap is not None:
-                nt = Text()
-                nt.append("Adaptación Nativa (adapt-native)\n", style="bold #8aa8cc")
-                if snap.native_tools:
-                    for tool, state in snap.native_tools.items():
-                        color = "#34d399" if "día" in state.lower() else "#fbbf24"
-                        nt.append(f"  ● {tool:<14} ", style="bold #f8fafc")
-                        nt.append(f"{state}\n", style=color)
-                else:
-                    nt.append("  (sin herramientas nativas configuradas)\n", style="#64748b")
-
-                # Show missing deps only if not already fully covered in doctor findings, or as actionable install block
-                if snap.missing_deps:
-                    nt.append("\nInstalación de dependencias opcionales\n", style="bold #fbbf24")
-                    for name, hint in snap.missing_deps:
-                        nt.append(f"  • {name:<10} ", style="bold #e2e8f0")
-                        nt.append(f"{hint}\n", style="#94a3b8")
-                log.write(nt)
-            return
-
-        # lessons mode
-        lesson = self._lessons_by_key.get(self._selected_lesson_key or "")
-        box.border_title = "Lección Registrada (LEDGER.md)"
-        box.border_subtitle = ".aos/knowledge/lessons/LEDGER.md · z Zoom"
-        if not lesson:
-            log.write(Text("Sin lecciones registradas en .aos/knowledge/lessons/LEDGER.md.", style="#64748b"))
-            return
-        log.write(format_lesson_detail(lesson))
 
     def _update_tokens_tab(self, snap: TelemetrySnapshot) -> None:
         self._main_query("#kpi-tok-in", Static).update(format_kpi_tok_input(snap, self._card_inner_width("#kpi-tok-in")))
@@ -2476,14 +2328,33 @@ class AosTuiApp(App):
                     Text(c.name, style="bold #f8fafc"),
                     format_tokens_compact(c.input_tokens),
                     format_tokens_compact(c.output_tokens),
-                    Text(format_tokens_compact(c.total_tokens), style="bold #8aa8cc"),
+                    Text(format_tokens_compact(c.total_tokens), style="bold #d9b15f"),
                     f"{pct}%",
-                    token_bar(c.total_tokens, total_billable, width=10),
+                    token_bar(c.total_tokens, total_billable, width=10, color="#d9b15f"),
                 ),
             ))
         if not cat_rows:
             cat_rows.append((None, ("Sin datos de tokens", "-", "-", "-", "-", "-")))
         self._sync_table("#tokens-cat-table", cat_rows)
+
+        model_rows: List[Tuple[Optional[str], Sequence[Any]]] = []
+        for idx, m in enumerate(tok.by_model[:15]):
+            pct = int(round((m.total_tokens / total_billable) * 100)) if (tok.input_tokens + tok.output_tokens) else 0
+            m_color = "#d9b15f" if m.category == "claude-code" else "#8aa8cc"
+            model_rows.append((
+                f"mdl:{m.name}:{idx}",
+                (
+                    Text(m.name.lower()[:26], style=f"bold {m_color}"),
+                    str(m.calls),
+                    format_tokens_compact(m.input_tokens),
+                    format_tokens_compact(m.output_tokens),
+                    f"{pct}%",
+                    token_bar(m.total_tokens, total_billable, width=8, color=m_color),
+                ),
+            ))
+        if not model_rows:
+            model_rows.append((None, ("Sin modelos registrados", "-", "-", "-", "-", "-")))
+        self._sync_table("#tokens-models-table", model_rows)
 
         tool_rows: List[Tuple[Optional[str], Sequence[Any]]] = []
         for idx, c in enumerate(tok.by_tool[:25]):
@@ -2491,12 +2362,12 @@ class AosTuiApp(App):
             tool_rows.append((
                 f"tool:{c.name}:{idx}",
                 (
-                    Text(c.name, style="bold #8aa8cc"),
+                    Text(c.name, style="bold #e2e8f0"),
                     str(c.calls),
                     format_tokens_compact(c.input_tokens),
                     format_tokens_compact(c.output_tokens),
                     f"{pct}%",
-                    token_bar(c.total_tokens, total_billable, width=8, color="#a78bfa"),
+                    token_bar(c.total_tokens, total_billable, width=8, color="#c46a6a"),
                 ),
             ))
         if not tool_rows:
@@ -2525,13 +2396,33 @@ class AosTuiApp(App):
             sess_rows.append((None, ("-", "Sin sesiones con tokens", "-", "-", "-", "-", "-")))
         self._sync_table("#tokens-sessions-table", sess_rows)
 
+        total_mod_tokens = max(1, sum(m.total_tokens for m in tok.by_module))
+        mod_rows: List[Tuple[Optional[str], Sequence[Any]]] = []
+        for idx, m in enumerate(tok.by_module[:20]):
+            pct = int(round((m.total_tokens / total_mod_tokens) * 100)) if tok.by_module else 0
+            mod_rows.append((
+                f"mod:{m.name}:{idx}",
+                (
+                    Text(m.name[:24], style="bold #9aa59c"),
+                    str(m.calls),
+                    format_tokens_compact(m.input_tokens),
+                    format_tokens_compact(m.output_tokens),
+                    f"{pct}%",
+                    token_bar(m.total_tokens, total_mod_tokens, width=8, color="#9aa59c"),
+                ),
+            ))
+        if not mod_rows:
+            mod_rows.append((None, ("Sin módulos atribuidos aún", "-", "-", "-", "-", "-")))
+        self._sync_table("#tokens-modules-table", mod_rows)
+
         harness_rows: List[Tuple[Optional[str], Sequence[Any]]] = []
         for idx, w in enumerate(tok.harness_weights):
-            cls_color = "#fbbf24" if w.cost_class == "always-on" else ("#8aa8cc" if w.cost_class == "on-demand" else "#94a3b8")
+            cls_color = "#d9b15f" if w.cost_class == "always-on" else ("#8aa8cc" if w.cost_class == "on-demand" else ("#9aa59c" if w.cost_class == "knowledge" else "#94a3b8"))
+            area_lbl = w.area if len(w.area) <= 24 else w.area[:23] + "…"
             harness_rows.append((
                 f"hw:{idx}",
                 (
-                    w.area,
+                    area_lbl,
                     Text(w.cost_class, style=cls_color),
                     str(w.files),
                     Text(format_tokens_compact(w.est_tokens), style="bold #f8fafc"),
@@ -2540,54 +2431,8 @@ class AosTuiApp(App):
         if not harness_rows:
             harness_rows.append((None, ("Sin artefactos .aos/", "-", "-", "-")))
         self._sync_table("#tokens-harness-table", harness_rows)
-
-    @work(thread=True, exclusive=True, group="rag")
-    def _rag_worker(self, query: str) -> None:
         try:
-            res = search_context(self.project_root, query=query or None, limit=12)
-            self._rag_last = res
-            self.call_from_thread(self._apply_rag_results, res.mode, res.query, res.results, res.note)
-        except Exception as exc:
-            self.call_from_thread(self._apply_rag_error, str(exc))
-
-    def _apply_rag_results(self, mode: str, query: str, hits: list, note: str) -> None:
-        if not self.is_mounted or not self.screen_stack:
-            return
-        try:
-            idx_count = getattr(self._rag_last, "indexed_files", 0) if self._rag_last is not None else 0
-            badge_txt = f"RAG: {mode} · {idx_count} arch." if idx_count else f"RAG: {mode}"
-            self._main_query("#rag-mode-badge", Static).update(badge_txt)
-            self._main_query("#btn-know-rag", Button).label = f"Memoria RAG ({len(hits)})"
-        except NoMatches:
-            return
-        self._rag_hits_by_key.clear()
-        rows: List[Tuple[Optional[str], Sequence[Any]]] = []
-        for idx, hit in enumerate(hits):
-            key = f"rag:{idx}"
-            self._rag_hits_by_key[key] = hit
-            label = f"{hit.title} › {hit.section}" if hit.section else hit.title
-            label_short = label if len(label) <= 36 else label[:35] + "…"
-            rows.append((
-                key,
-                (
-                    kind_text(hit.kind),
-                    f"{hit.score:.2f}",
-                    label_short,
-                ),
-            ))
-        if not rows:
-            rows.append((None, ("-", "-", "Escribe una consulta arriba (/) para buscar")))
-        if self._selected_rag_key not in self._rag_hits_by_key:
-            self._selected_rag_key = next(iter(self._rag_hits_by_key), None)
-        self._sync_table("#rag-results-table", rows, preserve_key=self._selected_rag_key)
-        self._render_knowledge_detail()
-
-    def _apply_rag_error(self, message: str) -> None:
-        if not self.is_mounted or not self.screen_stack:
-            return
-        try:
-            self._main_query("#rag-mode-badge", Static).update("RAG: error")
-            self._sync_table("#rag-results-table", [(None, (Text("ERR", style="bold #f87171"), "-", message))])
+            self._main_query("#tokens-harness-box").border_subtitle = format_rtk_gain_banner(tok.rtk_gain).plain
         except NoMatches:
             pass
 

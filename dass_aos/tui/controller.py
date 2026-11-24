@@ -654,7 +654,7 @@ class SessionController:
             if pty_sess.alive and not pty_sess.user_interacted:
                 if self.is_agy_ide_session_open_in_ide(sess.session_id):
                     pty_sess.screen.feed(
-                        "\r\n\x1b[1;33m⚠ Sesión abierta en Antigravity 2.0 (WAL activo): "
+                        "\r\n\x1b[1;33m! Sesión abierta en Antigravity 2.0 (WAL activo): "
                         "auto-import pausado para evitar colisión en paralelo. Pulsa 'y' o 'n'.\x1b[0m\r\n"
                     )
                 else:
@@ -830,7 +830,7 @@ class SessionController:
                         if txt:
                             assistant_text = txt
                             for ln in txt.splitlines():
-                                display.append(f"💬 {ln}")
+                                display.append(f"> {ln}")
                     elif btype == "tool_use":
                         tname = str(blk.get("name") or "tool")
                         inp = blk.get("input") or {}

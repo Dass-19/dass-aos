@@ -31,11 +31,13 @@ Button:focus {
 
 #top-bar {
     height: 8;
-    background: #060b11;
-    border: round $line;
+    background: #0a111c;
+    border: round #2a3b52;
     border-title-align: center;
     border-title-color: $gold-l;
     border-title-style: bold;
+    border-subtitle-align: right;
+    border-subtitle-color: #64748b;
     padding: 0 2;
     margin: 0 1;
     layout: horizontal;
@@ -92,12 +94,12 @@ Tab:hover {
 
 Tab.-active {
     color: $gold-l;
-    background: #0f1826;
+    background: #111c2e;
     text-style: bold;
 }
 
 .panel {
-    background: #060b11;
+    background: #0c1422;
     border: round $line;
     border-title-color: $blue-l;
     border-title-style: bold;
@@ -118,7 +120,7 @@ Tab.-active {
 .kpi-card {
     width: 1fr;
     height: 100%;
-    background: #060b11;
+    background: #0c1422;
     border: round $line;
     border-title-style: bold;
     padding: 0 1;
@@ -164,7 +166,6 @@ Tab.-active {
 
 #dash-pulse-box {
     overflow: hidden hidden;
-    padding-top: 1;
 }
 
 #dash-right {
@@ -337,15 +338,70 @@ HelpScreen, ZoomScreen, NewSessionScreen, CliInstallScreen {
 }
 
 #help-dialog {
-    width: 74;
+    width: 86;
+    max-width: 94%;
     height: auto;
-    max-height: 28;
+    max-height: 29;
     background: #0b121c;
     border: round $gold;
     border-title-color: $gold-l;
     border-title-style: bold;
+    border-subtitle-color: #64748b;
     padding: 1 2;
 }
+
+#help-columns {
+    height: auto;
+    max-height: 25;
+    layout: horizontal;
+}
+
+#help-keys-col {
+    width: 1fr;
+    height: auto;
+    max-height: 25;
+    margin-right: 2;
+}
+
+#help-actions-col {
+    width: 26;
+    height: auto;
+    layout: vertical;
+}
+
+#help-actions-title {
+    color: $gold-l;
+    text-style: bold;
+    margin-bottom: 1;
+}
+
+.menu-action-btn {
+    width: 100%;
+    height: 1;
+    border: none;
+    padding: 0 1;
+    margin-bottom: 1;
+    background: #121e31;
+    color: #e2e8f0;
+    content-align: left middle;
+}
+
+.menu-action-btn:hover {
+    background: #1b2c47;
+    color: $gold-l;
+}
+
+.menu-action-btn:focus {
+    background: #233757;
+    color: $gold-l;
+    text-style: bold;
+}
+
+#btn-menu-verify { color: $olive-l; }
+#btn-menu-scan { color: $terra-l; }
+#btn-menu-update { color: $gold-l; }
+#btn-menu-doctor { color: $blue-l; }
+#btn-menu-quit { color: $terra-l; }
 
 #zoom-dialog {
     width: 92%;
@@ -410,35 +466,113 @@ Screen.theme-violet Tab.-active {
 
 #plans-doc-scroll {
     height: 1fr;
-    background: #060b11;
-    border: round $line;
-    border-title-color: $blue-l;
+    background: #0c1422;
+    border: round #2c3f58;
+    border-title-color: $gold-l;
     border-title-style: bold;
+    border-subtitle-color: #64748b;
     padding: 1 2;
 }
 
-#plans-summary-bar {
-    height: 3;
-    background: #060b11;
+#plans-doc-scroll:focus-within {
     border: round $gold;
-    padding: 0 2;
-    margin-bottom: 1;
-    content-align: left middle;
+    border-title-color: $gold-l;
+}
+
+Markdown {
+    background: #0c1422;
+    color: #cbd5e1;
+}
+
+MarkdownH1 {
+    color: $gold-l;
+    border-bottom: solid $gold;
+    text-style: bold;
+    margin: 0 0 1 0;
+}
+
+MarkdownH2 {
+    color: $blue-l;
+    text-style: bold;
+    margin: 1 0 0 0;
+}
+
+MarkdownH3 {
+    color: $olive-l;
+    text-style: bold;
+}
+
+MarkdownBlockQuote {
+    border-left: thick $gold;
+    background: #101a2c;
+    color: #e2e8f0;
+    padding: 0 1;
+}
+
+MarkdownFence {
+    background: #080e18;
+    border: solid #1a2740;
+    color: #e2e8f0;
+}
+
+#agents-col-left {
+    width: 32;
+    min-width: 26;
+    height: 100%;
+    margin-right: 1;
+    layout: vertical;
+}
+
+#agents-col-center {
+    width: 1fr;
+    height: 100%;
+    margin-right: 1;
+    layout: vertical;
+}
+
+#agents-col-right {
+    width: 34;
+    min-width: 26;
+    height: 100%;
+    layout: vertical;
+}
+
+#sessions-action-bar {
+    height: 1;
+    layout: horizontal;
+    align: left middle;
 }
 
 #agents-sessions-box {
-    height: 3fr;
+    height: 2fr;
     margin-bottom: 1;
+}
+
+#agents-graph-box {
+    height: 2fr;
+    margin-bottom: 1;
+}
+
+#agents-timeline-box {
+    height: 2fr;
 }
 
 #agents-tasks-box {
     height: 2fr;
+    margin-bottom: 1;
+}
+
+.panel.-focused-pane {
+    border: round $gold;
+    border-title-color: $gold-l;
 }
 
 #tasks-filter-bar {
-    height: 1;
-    layout: horizontal;
-    margin-bottom: 1;
+    display: none;
+}
+
+#agent-view-bar {
+    display: none;
 }
 
 .filter-pill {
@@ -476,7 +610,8 @@ Screen.theme-violet Tab.-active {
 #agent-view-bar {
     height: 1;
     layout: horizontal;
-    margin-bottom: 1;
+    margin-bottom: 0;
+    padding-bottom: 0;
     align: left middle;
 }
 
@@ -492,28 +627,28 @@ Screen.theme-violet Tab.-active {
     border: none;
     padding: 0 2;
     margin-right: 1;
-    background: #0b121c;
+    background: #111c2e;
     color: #94a3b8;
 }
 
 .view-pill:hover {
-    background: #111c2d;
+    background: #17263d;
     color: #e2e8f0;
 }
 
 .view-pill:focus {
-    background: #16243a;
+    background: #1d2f4a;
     color: #f8fafc;
 }
 
 .view-pill.-active {
-    background: #1a2740;
+    background: #233757;
     color: $gold-l;
     text-style: bold;
 }
 
 .view-pill.-active:hover {
-    background: #21314f;
+    background: #294066;
     color: #f6dc9c;
 }
 
@@ -523,54 +658,65 @@ Screen.theme-violet Tab.-active {
     height: 1;
     border: none;
     padding: 0 1;
-    background: #0f1c2e;
-    color: $blue-l;
+    background: #121e31;
+    color: $gold-l;
     text-style: bold;
 }
 
 .view-action-pill:hover {
-    background: #162840;
-    color: #c7dcf4;
+    background: #1c2e4a;
+    color: #f6dc9c;
 }
 
 .view-action-pill:focus {
-    background: #1c3250;
-    color: #e2efff;
+    background: #22395c;
+    color: #fef3c7;
 }
 
-#btn-agent-zoom {
-    margin-right: 1;
+#agents-right-box {
+    height: 1fr;
+    margin-bottom: 1;
+    border: round #2c3f58;
+    border-title-color: $gold-l;
 }
 
 #agents-activity-box {
     height: 1fr;
-    margin-bottom: 1;
+    background: #0c1422;
+    border: none;
+    padding: 0;
 }
 
 #agents-session-summary {
+    display: none;
     height: auto;
     max-height: 6;
-    padding: 0;
-    border-bottom: solid $line;
+    padding: 0 0;
+    margin-top: 0;
+    border-bottom: solid #192536;
     overflow: hidden hidden;
 }
 
 #agent-terminal-pane, #zoom-terminal-pane {
     height: 1fr;
     min-height: 12;
-    background: #080f1a;
+    background: #080e18;
     color: #e2e8f0;
     padding: 0 1;
     overflow: hidden hidden;
 }
 
 #agent-terminal-pane:focus, #zoom-terminal-pane:focus {
-    background: #0a1424;
+    background: #0a1220;
 }
 
 #agents-log-box {
-    height: 1fr;
-    margin-bottom: 1;
+    height: 3fr;
+    background: #0c1422;
+    border: round $line;
+    border-title-color: $blue-l;
+    border-title-style: bold;
+    padding: 0 1;
 }
 
 #agent-composer-row {
@@ -581,7 +727,7 @@ Screen.theme-violet Tab.-active {
 
 #agent-prompt-input {
     width: 1fr;
-    min-width: 18;
+    min-width: 10;
     margin-right: 1;
     background: #060b11;
     border: round $line;
@@ -592,7 +738,7 @@ Screen.theme-violet Tab.-active {
 }
 
 #agent-composer-row Button {
-    min-width: 7;
+    min-width: 5;
     width: auto;
     height: 3;
     padding: 0 1;
@@ -644,68 +790,8 @@ Screen.theme-violet Tab.-active {
 
 #git-diff-box {
     height: 1fr;
-}
-
-#rag-search-row {
-    height: 3;
-    layout: horizontal;
-    margin-bottom: 1;
-}
-
-#rag-input {
-    width: 1fr;
-    margin-right: 1;
-    background: #060b11;
-    border: round $line;
-}
-
-#rag-input:focus {
-    border: round $gold;
-}
-
-#rag-mode-badge {
-    width: auto;
-    min-width: 18;
-    height: 3;
-    background: #060b11;
-    border: round $blue;
-    content-align: center middle;
-    padding: 0 2;
-    color: $blue-l;
-    text-style: bold;
-}
-
-#knowledge-view-bar {
-    height: 1;
-    layout: horizontal;
-    margin-bottom: 1;
-    align: left middle;
-}
-
-#knowledge-grid {
-    height: 1fr;
-    layout: horizontal;
-}
-
-#knowledge-left {
-    width: 2fr;
-    height: 100%;
-    margin-right: 1;
-    layout: vertical;
-}
-
-#knowledge-right {
-    width: 3fr;
-    height: 100%;
-    layout: vertical;
-}
-
-#rag-results-box,
-#gotchas-box,
-#doctor-box,
-#lessons-box,
-#knowledge-detail-box {
-    height: 1fr;
+    border: round #2c3f58;
+    border-title-color: $gold-l;
 }
 
 #tokens-grid {
@@ -726,22 +812,32 @@ Screen.theme-violet Tab.-active {
     layout: vertical;
 }
 
-#tokens-cat-box {
-    height: 2fr;
+#tokens-breakdown-box {
+    height: 1fr;
     margin-bottom: 1;
+    border-title-color: $gold-l;
+}
+
+#tokens-breakdown-bar {
+    height: 1;
+    layout: horizontal;
+    align: left middle;
 }
 
 #tokens-tools-box {
-    height: 3fr;
+    height: 1fr;
+    border-title-color: $terra-l;
 }
 
 #tokens-sessions-box {
-    height: 2fr;
+    height: 1fr;
     margin-bottom: 1;
+    border-title-color: $blue-l;
 }
 
 #tokens-harness-box {
-    height: 3fr;
+    height: 1fr;
+    border-title-color: $olive-l;
 }
 
 #runner-toolbar {
@@ -794,51 +890,48 @@ Screen.theme-violet Tab.-active {
 #runner-status-bar {
     width: 1fr;
     height: 3;
-    background: #060b11;
-    border: round $line;
+    background: #0c1422;
+    border: round #2c3f58;
     padding: 0 2;
     content-align: right middle;
 }
 
 #runner-output-box {
     height: 1fr;
+    border: round #2c3f58;
+    border-title-color: $gold-l;
 }
 
 DataTable {
-    background: #111a2e;
+    background: #0c1422;
     height: 1fr;
 }
 
 DataTable > .datatable--header {
-    background: #162036;
+    background: #121e31;
     color: $gold-l;
     text-style: bold;
 }
 
 DataTable > .datatable--even-row {
-    background: #111a2e;
+    background: #0c1422;
 }
 
 DataTable > .datatable--odd-row {
-    background: #131e33;
+    background: #0f1829;
 }
 
 DataTable > .datatable--cursor,
 DataTable:focus > .datatable--cursor {
-    background: #22324a;
+    background: #1e2f48;
     text-style: bold;
 }
 
 DataTable > .datatable--hover {
-    background: #1a2638;
+    background: #162336;
 }
 
 RichLog {
-    background: #111a2e;
+    background: #0c1422;
     height: 1fr;
-}
-
-Footer {
-    background: #0f172a;
-    color: #94a3b8;
 }
