@@ -1127,6 +1127,7 @@ class TestTuiControllerAndAlerts(unittest.TestCase):
         finally:
             pty_sess.stop()
 
+    @unittest.skipUnless(TEXTUAL_AVAILABLE, "optional `[tui]` dependency (textual) not installed")
     def test_subagent_graph_view_renders_topology_and_interactions(self):
         from dass_aos.telemetry import AgentActivityItem, AgentSessionInfo, AgentTaskInfo
         from dass_aos.tui.widgets import format_subagent_graph

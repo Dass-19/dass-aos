@@ -22,17 +22,70 @@ import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, List, Optional, Sequence, Tuple, Union
+from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
-from rich.cells import cell_len
-from rich.text import Text
+try:
+    from rich.cells import cell_len
+    from rich.text import Text
+except ImportError:  # pragma: no cover - pure-stdlib fallback when optional `[tui]` (textual/rich) is absent
+    import unicodedata
+
+    def cell_len(text: str) -> int:
+        return sum(
+            0 if unicodedata.combining(c) else (2 if unicodedata.east_asian_width(c) in ("F", "W") else 1)
+            for c in text
+        )
+
+    @dataclass
+    class _FallbackSpan:
+        start: int
+        end: int
+        style: str
+
+    class Text:  # type: ignore[no-redef]
+        def __init__(self, text: str = "", no_wrap: bool = False) -> None:
+            self._parts: List[str] = [text] if text else []
+            self.spans: List[_FallbackSpan] = []
+            self.no_wrap = no_wrap
+
+        @property
+        def plain(self) -> str:
+            return "".join(self._parts)
+
+        def append(self, text: Union[str, "Text"], style: str = "") -> None:
+            s = text.plain if isinstance(text, Text) else str(text)
+            start = sum(len(p) for p in self._parts)
+            self._parts.append(s)
+            if style and s:
+                self.spans.append(_FallbackSpan(start, start + len(s), style))
 
 try:
     from textual import events
     from textual.widgets import Static
 except ImportError:  # pragma: no cover - allows importing pty_terminal without textual
     events = None  # type: ignore[assignment]
-    Static = object  # type: ignore[assignment,misc]
+
+    @dataclass
+    class _FallbackSize:
+        width: int = 0
+        height: int = 0
+
+    class Static:  # type: ignore[no-redef]
+        app: Any = None
+        screen: Any = None
+        parent: Any = None
+        is_mounted: bool = False
+        size: _FallbackSize = _FallbackSize()
+        content_size: _FallbackSize = _FallbackSize()
+
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            self.id = kwargs.get("id")
+
+        def update(self, *args: Any, **kwargs: Any) -> None:
+            pass
+
+        def set_interval(self, *args: Any, **kwargs: Any) -> Any:
+            return None
 
 _ANSI_16_FG = {
     30: "#1e293b", 31: "#f87171", 32: "#34d399", 33: "#fbbf24",
