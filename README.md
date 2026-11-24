@@ -108,7 +108,7 @@ aos tui
 <summary><b>Qué genera <code>aos init</code></b></summary>
 
 - **`.aos/`**: estado local del proyecto (contratos, specs PRD/TRD, planes, gotchas, lecciones, ADRs, roles, skills y configuración).
-- **`.aos/config.json`**: comandos de lint/test **autodetectados según el stack** (`package.json`, `pyproject.toml`, `Cargo.toml`, `go.mod`) y lista `deny_paths` de secretos bloqueados en pre-commit.
+- **`.aos/config.json`**: comandos de lint/test **autodetectados según el stack** (`package.json`, `pyproject.toml`, `Cargo.toml`, `go.mod`), estilo de respuesta `"response_style": "concise"` (`"concise" | "caveman" | "normal"`) y lista `deny_paths` de secretos bloqueados en pre-commit.
 - **Solo el archivo de instrucciones de tus herramientas** (preservando siempre `## Notas personalizadas del proyecto`): `claude-code` → `CLAUDE.md` · `antigravity` / `gemini-cli` → `GEMINI.md` · `codex` / `opencode` → `AGENTS.md` · `cursor` → `.cursorrules` · `windsurf` → `.windsurfrules`.
 - **Nativos de `claude-code` y `antigravity`** vía `aos adapt-native` (subagentes y skills). El hook de inicio de sesión queda pendiente hasta confirmar con `aos adapt-native <herramienta> --yes`.
 - **`.git/hooks/pre-commit`**: ejecuta `aos verify` e inspecciona `deny_paths` sin bloquear entornos sin Python/DASS-AOS.
@@ -129,6 +129,8 @@ aos tui
 | **codebase-memory** | Grafo estructural de código (MCP) | Siempre | Binario `codebase-memory-mcp` en el `PATH`; primera vez: `index_repository` |
 | **context7** | Docs actualizadas de librerías (MCP) | Siempre (requerido para `adapt-native` delegado) | Servidor remoto `https://mcp.context7.com/mcp` |
 | **playwright-cli** | Verificación web en vivo (`live-verify`) | Solo si hay frontend web | `npm install -g @playwright/cli@latest` y `playwright-cli install --skills -g` |
+| **modern-web-guidance** | Guías oficiales de Chrome DevRel para HTML/CSS/JS moderno Baseline (complementa la skill condicional `modern-web`) | Solo si hay frontend web | `npx modern-web-guidance@latest install` (o `npx skills add GoogleChrome/modern-web-guidance`) |
+| **rtk** | Compresor de salidas CLI ruidosas (`git`, `pytest`, `npm`, `cargo`, `docker`) y métricas `rtk gain` en `aos tui` | Opcional (`"rtk": false` en `.aos/config.json` para ocultar) | Binario `rtk` en el `PATH` (`cargo install rtk` o release oficial) |
 
 Los servidores MCP se declaran de forma neutral en `.aos/mcp-config.json`; `adapt-native` los traduce al formato de cada herramienta.
 
@@ -188,12 +190,11 @@ Más que un visor pasivo, `aos tui` es un **centro de mando interactivo** sobre 
 | Tecla | Pestaña | Qué ofrece |
 |---|---|---|
 | `1` | **Resumen** | KPIs de plan, agentes, Git y salud · fases activas · pulso y feed en vivo |
-| `2` | **Planes & Specs** | Navegador maestro–detalle de planes activos/archivados, PRD/TRD y ADRs |
-| `3` | **Agentes & Tasks** | Sesiones CC/AG · tasks filtradas por sesión · vistas `Terminal / Timeline / Grafo / Log` · prompt + `CLI` + `🎤 Voz` + `Stop` |
+| `2` | **Docs & Memoria** | Navegador maestro–detalle de planes activos/archivados, PRD/TRD, ADRs, gotchas y `LEDGER.md` |
+| `3` | **Agentes & Tasks** | Layout 3 columnas (`amux`): Sesiones/Grafo/Timeline · Terminal PTY central · Tasks de sesión y Log |
 | `4` | **Git & Diff** | Workspace changes · commits recientes · diff estilo Delta (y `.md` renderizado) |
-| `5` | **RAG & Salud** | Buscador `aos context` (`/`) · sub-vistas `Memoria RAG / Gotchas / Salud & Nativos / Lecciones` |
-| `6` | **Consola** | Runner no bloqueante con `Verify (v)`, `Scan (s)`, `Update (u)` y `Doctor` |
-| `7` | **Tokens** | Input, cache hit %, output/thinking, contexto, top tools, sesiones y peso del harness `.aos/` |
+| `5` | **Consola** | Runner no bloqueante con `Verify (v)`, `Scan (s)`, `Update (u)` y `Doctor` |
+| `6` | **Tokens** | Input, cache hit %, output/thinking, contexto, top tools/modelos/módulos, sesiones, peso del harness y ahorro RTK |
 
 > **Atajos rápidos**: `z` zoom contextual · `g` grafo de subagentes · `m` silenciar alertas · `n` nueva sesión · `u` update · `space` pausar · `r` refrescar · `t` cambiar tema (`Cyan` · `Emerald` · `Violet`) · `?` ayuda · `q` salir.
 
@@ -272,6 +273,7 @@ Los roles y skills del motor son genéricos a propósito y se extienden sin toca
 | Crear un rol o skill exclusivo del proyecto | Crear `.aos/agents/<nuevo>.md` o `.aos/skills/specs/<nueva>.md` |
 | Recibir mejoras del motor sin perder lo propio | `pip install -U ... && aos update` (conserva todos los `.local.md`) |
 | Personalizar comandos de verificación | Editar `lint_command`, `test_command` o `migration_command` en `.aos/config.json` |
+| Ajustar concisión de respuestas (Caveman) | Editar `"response_style"` en `.aos/config.json` (`"concise"` por defecto, `"caveman"` telegráfico al usuario, o `"normal"`; subagente↔orquestador usa siempre caveman estricto y artefactos de `.aos/` mantienen formato íntegro) |
 
 ### Integración nativa (`aos adapt-native`)
 
