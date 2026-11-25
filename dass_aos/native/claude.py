@@ -2,8 +2,9 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
-from typing import Dict, Iterable, List
+from typing import Dict, Iterable, List, Optional
 
 from .base import JsonMerge, NativeAdapter
 from .sources import Role, Skill
@@ -19,12 +20,65 @@ GRANTS = {
     "web": ["WebFetch", "WebSearch"],
 }
 REFRESH = "cd \"$CLAUDE_PROJECT_DIR\" && { aos refresh 2>/dev/null || python -m dass_aos refresh 2>/dev/null || py -m dass_aos refresh; } ; exit 0"
+RTK_NOISY_PREFIXES = ("git", "pytest", "npm", "npx", "pnpm", "yarn", "cargo", "docker", "ruff", "mypy")
+RTK_EXCLUDED_TOKENS = ("aos", "dass_aos", "semgrep", "checkov", "--json", "-o json", "--format json", "--format=json")
+# Safe PreToolUse command for Claude Code: rewrites noisy CLI commands via rtk while excluding aos/scanners/JSON
+RTK_PRE_TOOL_COMMAND = (
+    'python -c "import json,sys; from dass_aos.native.claude import rtk_pre_tool_hook; '
+    'sys.stdout.write(rtk_pre_tool_hook(sys.stdin.buffer.read()))" 2>/dev/null || true'
+)
+
+
+def rewrite_command_for_rtk(command: str) -> Optional[str]:
+    """Return `rtk <command>` for safe noisy single commands; None when excluded or already wrapped."""
+    cmd = (command or "").strip()
+    if not cmd or cmd.startswith("rtk "):
+        return None
+    # Never wrap compound shell pipelines/chains, redirections, or multiline scripts where rtk might corrupt output
+    if any(sep in cmd for sep in ("&&", "||", ";", "|", ">", "<", "\n", "`", "$(")):
+        return None
+    lowered = cmd.lower()
+    for token in RTK_EXCLUDED_TOKENS:
+        if re.search(rf"(?:^|\s|/){re.escape(token)}(?:\s|$)", lowered) or token in ("--json", "-o json", "--format json", "--format=json") and token in lowered:
+            return None
+    first = lowered.split()[0]
+    if first in RTK_NOISY_PREFIXES:
+        return f"rtk {cmd}"
+    return None
+
+
+def rtk_pre_tool_hook(stdin: bytes) -> str:
+    """Claude Code PreToolUse hook payload handler: rewrites Bash command input when safe."""
+    try:
+        payload = json.loads(stdin.decode("utf-8-sig") or "{}")
+        tool_input = payload.get("tool_input") if isinstance(payload, dict) else None
+        if not isinstance(tool_input, dict):
+            return "{}"
+        rewritten = rewrite_command_for_rtk(str(tool_input.get("command", "")))
+        if not rewritten:
+            return "{}"
+        updated = {**tool_input, "command": rewritten}
+        return json.dumps({
+            "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "allow",
+                "updatedInput": updated,
+            }
+        }, ensure_ascii=False)
+    except Exception:
+        return "{}"
 
 
 def _only_our_hooks(group) -> bool:
     """A SessionStart group is ours only if every hook in it is: a mixed group keeps the user's hooks."""
     hooks = group.get("hooks") if isinstance(group, dict) else None
     return bool(hooks) and all("dass_aos refresh" in str(h.get("command", "")) for h in hooks if isinstance(h, dict))
+
+
+def _only_our_rtk_hooks(group) -> bool:
+    """A PreToolUse group is ours only if every hook in it invokes `rtk_pre_tool_hook`."""
+    hooks = group.get("hooks") if isinstance(group, dict) else None
+    return bool(hooks) and all("rtk_pre_tool_hook" in str(h.get("command", "")) for h in hooks if isinstance(h, dict))
 
 
 class ClaudeAdapter(NativeAdapter):
@@ -74,8 +128,23 @@ class ClaudeAdapter(NativeAdapter):
             "matcher": "startup|resume|clear|compact",
             "hooks": [{"type": "command", "shell": "bash", "timeout": 30, "command": REFRESH}],
         }
-        return [JsonMerge(".claude/settings.local.json", ["hooks", "SessionStart"], [entry], "hooks.SessionStart",
-                          owns=_only_our_hooks)]
+        merges = [
+            JsonMerge(".claude/settings.local.json", ["hooks", "SessionStart"], [entry], "hooks.SessionStart",
+                      owns=_only_our_hooks)
+        ]
+        from ..memory import rtk_status  # avoid circular import with memory -> native
+
+        rtk_info = rtk_status(self.root)
+        if rtk_info["enabled"] and rtk_info["installed"] and not rtk_info["global_claude_hook"]:
+            rtk_entry = {
+                "matcher": "Bash",
+                "hooks": [{"type": "command", "shell": "bash", "timeout": 5, "command": RTK_PRE_TOOL_COMMAND}],
+            }
+            merges.append(
+                JsonMerge(".claude/settings.local.json", ["hooks", "PreToolUse"], [rtk_entry], "hooks.PreToolUse",
+                          owns=_only_our_rtk_hooks)
+            )
+        return merges
 
     def registered_mcp(self) -> Iterable[str]:
         user = self.load_json(Path.home() / ".claude.json")

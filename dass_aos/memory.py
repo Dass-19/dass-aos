@@ -2,13 +2,15 @@
 from __future__ import annotations
 
 import datetime as dt
+import json
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 from .constants import AOS_DIR_NAME, configure_utf8_output
 from .rag import search_context
 from .scanners import check_tool_installed, checkov_applies
 from .specs import open_specs
+from .sync import read_config
 from .native.manifest import native_status
 
 # live-verify's web path (ADR-006) needs playwright-cli only when there is a web frontend
@@ -125,6 +127,29 @@ def get_active_plan_info(project_root: Path) -> Optional[Tuple[str, str]]:
     return (f"{plan_title} ({first_plan.name})", next_task)
 
 
+def rtk_status(project_root: Path) -> Dict[str, bool]:
+    """Detect whether rtk is enabled in .aos/config.json, installed on PATH, and has a global Claude Code hook."""
+    try:
+        enabled = read_config(project_root).get("rtk") is not False
+    except (ValueError, OSError):
+        enabled = True
+    installed = bool(check_tool_installed("rtk"))
+    global_hook = False
+    settings_path = Path.home() / ".claude" / "settings.json"
+    try:
+        if settings_path.exists():
+            data = json.loads(settings_path.read_text(encoding="utf-8", errors="replace"))
+            pre = data.get("hooks", {}).get("PreToolUse", [])
+            global_hook = "rtk" in json.dumps(pre).lower()
+    except (ValueError, OSError):
+        global_hook = False
+    return {
+        "enabled": enabled,
+        "installed": installed,
+        "global_claude_hook": global_hook,
+    }
+
+
 def missing_dependencies(project_root: Path) -> List[Tuple[str, str]]:
     """External tools that apply to this project but are not on PATH (warn only, never fail)."""
     deps = [
@@ -146,6 +171,13 @@ def missing_dependencies(project_root: Path) -> List[Tuple[str, str]]:
             (base / ".claude" / "skills" / "playwright-cli").exists() for base in (Path.home(), project_root)
         ):
             missing.append(("skill playwright-cli (Claude Code)", "playwright-cli install --skills -g"))
+        if not any(
+            (base / folder / "skills" / name).exists()
+            for base in (Path.home(), project_root)
+            for folder in (".agents", ".claude")
+            for name in ("modern-web-guidance", "web-platform", "baseline")
+        ):
+            missing.append(("modern-web-guidance (Chrome)", "npx modern-web-guidance@latest install (o: npx skills add GoogleChrome/modern-web-guidance)"))
     return missing
 
 
@@ -231,6 +263,13 @@ def run_memory_refresh(project_root: Path, gotchas_limit: int = 5) -> str:
         lines.extend(f"- Falta `{name}`: {hint}" for name, hint in missing)
     else:
         lines.append("- Todas las dependencias que aplican están instaladas.")
+    rtk_info = rtk_status(project_root)
+    if rtk_info["enabled"]:
+        if rtk_info["installed"]:
+            hook_note = "hook global activo en `~/.claude/settings.json`" if rtk_info["global_claude_hook"] else "disponible en PATH"
+            lines.append(f"- Opcional `rtk`: instalado ({hook_note}).")
+        else:
+            lines.append("- Opcional `rtk` (compresor de tokens CLI): no detectado en PATH (`\"rtk\": false` en `.aos/config.json` para ocultar).")
 
     lines.extend(["", "## 8. Contexto Relevante (RAG)"])
     if plan_info and not plan_info[1].startswith("(no hay tareas"):

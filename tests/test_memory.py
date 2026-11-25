@@ -109,9 +109,27 @@ class TestMemory(unittest.TestCase):
         (native / "claude-code.json").write_text("{}", encoding="utf-8")
         with mock.patch("dass_aos.memory.check_tool_installed", return_value="/bin/x"), \
                 mock.patch("dass_aos.memory.Path.home", return_value=self.temp_dir / "home"):
-            self.assertEqual(names(), ["skill playwright-cli (Claude Code)"])
+            self.assertEqual(names(), ["skill playwright-cli (Claude Code)", "modern-web-guidance (Chrome)"])
             (self.temp_dir / ".claude" / "skills" / "playwright-cli").mkdir(parents=True)
+            (self.temp_dir / ".agents" / "skills" / "modern-web-guidance").mkdir(parents=True)
             self.assertEqual(names(), [])
+
+    def test_rtk_dependency_hint_respects_config_toggle(self):
+        config = self.temp_dir / AOS_DIR_NAME / "config.json"
+        config.parent.mkdir(parents=True, exist_ok=True)
+        with mock.patch("dass_aos.memory.check_tool_installed", return_value=None):
+            # When rtk is not explicitly disabled, missing_dependencies does not spam unless checked via rtk_status,
+            # or if reported in missing_dependencies, it disappears when rtk: false.
+            from dass_aos.memory import rtk_status
+
+            info = rtk_status(self.temp_dir)
+            self.assertFalse(info["installed"])
+            self.assertTrue(info["enabled"])
+            self.assertFalse(info["global_claude_hook"])
+
+            config.write_text('{"rtk": false}', encoding="utf-8")
+            info_disabled = rtk_status(self.temp_dir)
+            self.assertFalse(info_disabled["enabled"])
 
 
 if __name__ == "__main__":

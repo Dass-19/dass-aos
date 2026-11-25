@@ -30,8 +30,17 @@ created: 2026-10-03
 6. **Corrección de revisión** – en `adversarial-review` aplica solo los hallazgos confirmados, cada uno con una comprobación vista fallar.
 7. **Cierre** – marcar el plan, gotchas nuevos, sync de agent instructions.
 
-## Protocolo de Salida por fase
-- Qué se hizo (archivos + contratos).
-- Decisiones tomadas y por qué.
-- Comandos de verificación ejecutados y su resultado; evidencia de `live-verify` (rutas de capturas y logs) y lo que no se pudo ejercitar.
-- Siguiente fase recomendada.
+## Decision Ladder (Ponytail)
+Al implementar cada fase, aplica en orden:
+1. **YAGNI**: no escribas capas, flags ni helpers para casos que la spec/plan no pide.
+2. **Reutilizar en el repo**: busca primero en `codebase-memory` y módulos existentes.
+3. **Stdlib**: prefiere la librería estándar antes de pedir paquetes externos (toda dependencia nueva exige ADR).
+4. **Primitiva nativa**: apóyate en capacidades nativas del runtime/OS/DB.
+5. **Código mínimo**: implementación directa; marca simplificaciones deliberadas con `# ponytail: <motivo>` en el código. Nunca salta contratos ni gates.
+
+## Protocolo de Salida por fase (caveman estricto al orquestador)
+Al reportar al orquestador, responde en **caveman estricto** (bullets telegráficos, cero prosa de relleno, sin perder trazabilidad):
+- **Cambios**: `archivo:línea` + contrato tocado.
+- **Decisiones**: qué + por qué (1 línea; o `# ponytail: <motivo>`).
+- **Gates / `live-verify`**: `comando -> exit/resultado`, rutas de evidencia y no ejercido.
+- **Veredicto**: `LISTO -> siguiente fase` | `BLOQUEADO: <motivo>`.

@@ -102,10 +102,13 @@ class TestEngineDocs(unittest.TestCase):
     def test_conditional_skill_listed_only_when_it_applies(self):
         claude = self.temp_dir / "CLAUDE.md"
         self.assertNotIn("db-migration-check", claude.read_text(encoding="utf-8"))
+        self.assertNotIn("modern-web", claude.read_text(encoding="utf-8"))
         self.assertIn("generate-client", claude.read_text(encoding="utf-8"))
         (self.temp_dir / "migrations").mkdir()
+        (self.temp_dir / "index.html").write_text("<!doctype html>", encoding="utf-8")
         sync_all_instructions(self.temp_dir)
         self.assertIn("db-migration-check", claude.read_text(encoding="utf-8"))
+        self.assertIn("modern-web", claude.read_text(encoding="utf-8"))
 
     def test_unknown_tools_allowed_value_fails_sync(self):
         init_project(self.temp_dir, tools=["claude-code", "antigravity"])
@@ -137,6 +140,65 @@ class TestEngineDocs(unittest.TestCase):
                 head = template.read_text(encoding="utf-8").split("---")[1]
                 self.assertIn(f"\n{key}", head, template.name)
                 self.assertIn("\ndescription: ", head, template.name)
+
+    def test_response_style_modes_fallback_and_validation(self):
+        from dass_aos.sync import build_managed_block, resolve_response_style
+
+        config = self.temp_dir / ".aos" / "config.json"
+        data = json.loads(config.read_text(encoding="utf-8"))
+        # Default written by init_project is "concise"
+        self.assertEqual(data.get("response_style"), "concise")
+        self.assertEqual(resolve_response_style(self.temp_dir), "concise")
+
+        # Fallback when missing in older repos
+        del data["response_style"]
+        config.write_text(json.dumps(data), encoding="utf-8")
+        self.assertEqual(resolve_response_style(self.temp_dir), "concise")
+
+        # All 3 valid modes render in the managed block
+        for mode in ("concise", "caveman", "normal"):
+            data["response_style"] = mode
+            config.write_text(json.dumps(data), encoding="utf-8")
+            self.assertEqual(resolve_response_style(self.temp_dir), mode)
+            block = build_managed_block("CLAUDE.md", self.temp_dir)
+            self.assertIn(f"`response_style: {mode}`", block)
+
+        # Invalid mode raises ValueError
+        data["response_style"] = "telepathic"
+        config.write_text(json.dumps(data), encoding="utf-8")
+        with self.assertRaises(ValueError) as ctx:
+            resolve_response_style(self.temp_dir)
+        self.assertIn("response_style", str(ctx.exception))
+
+    def test_managed_block_includes_ponytail_caveman_exclusions_rtk_and_stays_within_budget(self):
+        from dass_aos.sync import build_managed_block
+
+        for fname, old_limit in (("CLAUDE.md", 5411), ("GEMINI.md", 5594), ("AGENTS.md", 5133), (".cursorrules", 5316)):
+            block = build_managed_block(fname, self.temp_dir)
+            self.assertLessEqual(len(block), old_limit, f"{fname} grew beyond baseline ({len(block)} > {old_limit})")
+            # Ponytail Decision Ladder
+            self.assertIn("Ponytail", block)
+            self.assertIn("YAGNI", block)
+            # Caveman & explicit exclusions
+            self.assertIn("caveman estricto", block.lower())
+            for excluded in ("PRD", "TRD", "planes", "ADR", "contratos", "gotchas", "adversarial-review"):
+                self.assertIn(excluded, block)
+            # RTK lightweight rule with exclusions
+            self.assertIn("rtk", block)
+            self.assertIn("JSON", block)
+
+    def test_roles_and_adversarial_review_include_caveman_and_ponytail_rules(self):
+        for role in (TEMPLATES_DIR / "agents").glob("*.md"):
+            text = role.read_text(encoding="utf-8")
+            self.assertIn("caveman estricto", text.lower(), f"{role.name} missing caveman protocol")
+        for role_name in ("architect.md", "app-builder.md", "refactorer.md"):
+            text = (TEMPLATES_DIR / "agents" / role_name).read_text(encoding="utf-8")
+            self.assertIn("Decision Ladder (Ponytail)", text, f"{role_name} missing Ponytail Decision Ladder")
+            self.assertIn("# ponytail:", text, f"{role_name} missing # ponytail: convention")
+        adv = (TEMPLATES_DIR / "skills" / "specs" / "adversarial-review.md").read_text(encoding="utf-8")
+        self.assertIn("caveman estricto", adv.lower())
+        self.assertIn("Recibo de Revisión (RDD)", adv)
+        self.assertIn("formato íntegro", adv)
 
 
 if __name__ == "__main__":

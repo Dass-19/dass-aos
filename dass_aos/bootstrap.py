@@ -83,6 +83,7 @@ def init_project(
             "aos_version": VERSION,
             **detect_stack_commands(project_root),
             "client_generator": "generic",
+            "response_style": "concise",
             # Paths the pre-commit hook refuses to commit; doctor warns when the key is missing (ADR-008)
             "deny_paths": DEFAULT_DENY_PATHS,
         }

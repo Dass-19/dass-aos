@@ -128,6 +128,7 @@ Se anota en el plan, bajo el recibo, y cierra la transacción:
 ## Orquestación
 
 - Los revisores van en paralelo con la herramienta de agentes de tu entorno, y después un verificador por hallazgo. Si el usuario aceptó usar workflows, un `pipeline()` de revisión → verificación permite verificar cada lente en cuanto termina.
+- **Comunicación inter-agente (caveman estricto)**: Las lentes (revisores) y el `adversarial-verifier` responden al orquestador en **caveman estricto** (cero preámbulos ni prosa de relleno; las lentes devuelven solo la lista de hallazgos con `title`, `file`, `line`, `severity`, `description`, `failure_scenario` y `suggested_fix`; el verificador devuelve solo el JSON `{"is_real", "reasoning", "adjusted_fix"}`). En cambio, el `## Recibo de Revisión (RDD)` y el `### Acuse` que se estampan en el archivo del plan conservan su **formato íntegro** para auditoría humana.
 - Delegar aquí tiene un motivo nombrable: **verificador independiente** (tier alto, nunca el autor) y **lentes en paralelo** (≥ 2 lentes con superficie disjunta). Si no puedes nombrar el motivo, hazlo inline.
 - Si tu herramienta no tiene subagentes, haz las lentes una a una y verifica cada hallazgo tú mismo antes de corregir nada.
 

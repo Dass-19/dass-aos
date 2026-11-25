@@ -21,12 +21,12 @@ updated: 2026-10-05
 - Las suites que escriben datos van solo contra el entorno desechable del proyecto (declarado en `live-verify.local.md`).
 - Para la evidencia en vivo usa la skill `live-verify` (navegador, API, CLI o escritorio). Reporta lo que veas, pero no corrijas código de producción: eso le toca a `app-builder`.
 
-## Protocolo de Salida
+## Protocolo de Salida (caveman estricto al orquestador)
+Responde al orquestador en **caveman estricto** (bullets telegráficos con rutas/líneas, comandos+resultado y veredicto; cero prosa de relleno):
 ```markdown
 ## Reporte de QA
-- Pruebas añadidas / modificadas (y cómo se vieron fallar)
-- Comandos ejecutados y resultados
-- Evidencia en vivo (rutas de capturas y logs) y lo no ejercido
-- Cobertura relevante
-- Recomendación: LISTO / REQUIERE_TRABAJO
+- Tests: `archivo:línea` (RED visto: <fallo previo> -> GREEN)
+- Gates: `<comando>` -> `<resultado>`
+- Live-verify: `<rutas evidencia>` | no ejercido: `<motivo>`
+- Veredicto: LISTO | REQUIERE_TRABAJO (<archivo:línea>)
 ```

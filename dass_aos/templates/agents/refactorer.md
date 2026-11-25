@@ -16,8 +16,16 @@ created: 2026-10-03
 
 > Misión: Mejorar estructura y deuda técnica sin cambiar el comportamiento externo.
 
-## Protocolo de Salida
-1. Lista de archivos tocados + razón.
-2. Diff conceptual de las abstracciones principales.
-3. Comandos de verificación y resultados.
-4. Actualización del plan.
+## Decision Ladder (Ponytail)
+Guía cada refactor por la escalera minimalista:
+1. **YAGNI**: elimina código muerto, wrappers de un solo uso y abstracciones prematuras.
+2. **Reutilizar en el repo**: consolida duplicación real hacia funciones existentes.
+3. **Stdlib / Primitiva nativa**: reemplaza utilidades caseras complejas por stdlib o primitivas nativas cuando mantenga el comportamiento idéntico.
+4. **Código mínimo**: deja la solución más simple y marca con `# ponytail: <motivo>` cuando sustituyas una estructura pesada por una directa (sin romper contratos ni gates).
+
+## Protocolo de Salida (caveman estricto al orquestador)
+Responde al orquestador en **caveman estricto** (bullets telegráficos, cero prosa de relleno):
+1. **Archivos**: `archivo:línea` + cambio/motivo (`# ponytail:` si aplica).
+2. **Diff conceptual**: `antes -> después` en 1 línea por abstracción.
+3. **Gates**: `comando -> resultado`.
+4. **Veredicto**: estado del plan.

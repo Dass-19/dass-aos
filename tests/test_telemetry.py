@@ -404,7 +404,13 @@ class TestTelemetry(unittest.TestCase):
         self.assertEqual(tok.cache_read_tokens, 3200)
         self.assertEqual(tok.output_tokens, 600)
         self.assertEqual(tok.thinking_tokens, 80)
-        self.assertAlmostEqual(tok.total_cost_usd, 0.45, places=2)
+        by_sess = {s.tool: s for s in tok.by_session}
+        self.assertAlmostEqual(by_sess["claude-code"].cost_usd, 0.45, places=2)
+        self.assertFalse(by_sess["claude-code"].cost_estimated)
+        self.assertGreater(by_sess["antigravity"].cost_usd, 0.0)
+        self.assertTrue(by_sess["antigravity"].cost_estimated)
+        self.assertTrue(tok.cost_estimated)
+        self.assertAlmostEqual(tok.total_cost_usd, 0.45 + by_sess["antigravity"].cost_usd, places=4)
 
         by_tool = {item.name: item for item in tok.by_tool}
         self.assertIn("run_command", by_tool)
@@ -485,3 +491,612 @@ class TestTelemetry(unittest.TestCase):
         self.assertEqual(by_id["sess-b"].input_tokens, 57)  # r2 + subagent r3, not r1 again
         self.assertEqual(tok.input_tokens, 100 + 57 + 1000)
         self.assertEqual(tok.output_tokens, 10 + 6 + 100)
+
+    def test_incremental_cache_skips_unchanged_plans_sessions_and_tasks(self):
+        from dass_aos.telemetry import _encode_claude_cwd, collect_telemetry
+
+        plan_file = self.project_root / ".aos" / "plans" / "active" / "001-cache.md"
+        plan_file.write_text("# Plan Cache\n\n- [ ] Fase 1: Cache\n", encoding="utf-8")
+
+        proj_dir = self.claude_home / "projects" / _encode_claude_cwd(self.project_root)
+        proj_dir.mkdir(parents=True)
+        jpath = proj_dir / "sess-cache.jsonl"
+        jpath.write_text(
+            json.dumps({"type": "ai-title", "aiTitle": "Cached Session", "sessionId": "sess-cache"}) + "\n",
+            encoding="utf-8",
+        )
+
+        snap1 = collect_telemetry(self.project_root, claude_home=self.claude_home, antigravity_home=self.agy_home)
+        self.assertEqual(snap1.active_plans[0].title, "Plan Cache")
+
+        # Second call with identical mtime_ns and size must reuse cached plan & session parse without reading tail lines
+        with mock.patch("dass_aos.telemetry._read_tail_lines", side_effect=AssertionError("should use stat cache")):
+            snap2 = collect_telemetry(
+                self.project_root,
+                claude_home=self.claude_home,
+                antigravity_home=self.agy_home,
+                prev_snapshot=snap1,
+                include_slow=False,
+            )
+        self.assertEqual(snap2.active_plans[0].title, "Plan Cache")
+        self.assertEqual(snap2.sessions[0].title, "Cached Session")
+
+        # Updating only subagent .meta.json (finished: False -> True) while .jsonl is unchanged must invalidate cache
+        sub_dir = proj_dir / "sess-cache" / "subagents"
+        sub_dir.mkdir(parents=True)
+        meta_p = sub_dir / "agent-sub1.meta.json"
+        jsonl_p = sub_dir / "agent-sub1.jsonl"
+        meta_p.write_text(json.dumps({"agentType": "reviewer", "description": "Check", "finished": False}), encoding="utf-8")
+        jsonl_p.write_text(json.dumps({"type": "user", "timestamp": "2026-11-18T10:00:00Z"}) + "\n", encoding="utf-8")
+
+        snap3 = collect_telemetry(self.project_root, claude_home=self.claude_home, antigravity_home=self.agy_home)
+        self.assertEqual(snap3.tasks[0].status, "running")
+
+        meta_p.write_text(json.dumps({"agentType": "reviewer", "description": "Check", "finished": True}), encoding="utf-8")
+        snap4 = collect_telemetry(self.project_root, claude_home=self.claude_home, antigravity_home=self.agy_home)
+        self.assertEqual(snap4.tasks[0].status, "finished")
+
+    def test_maps_workflows_subagents_tasks_datetimes_and_touched_files_for_both_agents(self):
+        from dass_aos.telemetry import _encode_claude_cwd, collect_telemetry
+
+        # 1. Claude Code session with subagents (.meta.json + .jsonl), tool-results, Workflow, Skill, teams, file-history-delta
+        proj_dir = self.claude_home / "projects" / _encode_claude_cwd(self.project_root)
+        sub_dir = proj_dir / "sess-wf" / "subagents"
+        tr_dir = proj_dir / "sess-wf" / "tool-results"
+        sub_dir.mkdir(parents=True)
+        tr_dir.mkdir(parents=True)
+
+        (sub_dir / "agent-a111.meta.json").write_text(
+            json.dumps({
+                "agentType": "reviewer",
+                "description": "Lens review: security",
+                "toolUseId": "toolu_sub1",
+                "spawnDepth": 1,
+                "requestShape": "background",
+                "finished": False,
+            }),
+            encoding="utf-8",
+        )
+        (sub_dir / "agent-a111.jsonl").write_text(
+            "\n".join([
+                json.dumps({"type": "user", "timestamp": "2026-11-18T10:00:00Z", "message": {"content": "Audit"}}),
+                json.dumps({
+                    "type": "assistant",
+                    "timestamp": "2026-11-18T10:02:30Z",
+                    "message": {"content": [{"type": "text", "text": "Revisando permisos..."}]},
+                }),
+            ]) + "\n",
+            encoding="utf-8",
+        )
+        (tr_dir / "b999.txt").write_text("pytest output line 1\n5 passed\n", encoding="utf-8")
+
+        team_dir = self.claude_home / "teams" / "session-sess-wf"
+        team_dir.mkdir(parents=True)
+        (team_dir / "config.json").write_text(
+            json.dumps({
+                "name": "session-sess-wf",
+                "leadSessionId": "sess-wf",
+                "members": [
+                    {"name": "team-lead", "agentType": "team-lead"},
+                    {"name": "qa-worker", "agentType": "qa-tester"},
+                ],
+            }),
+            encoding="utf-8",
+        )
+
+        (proj_dir / "sess-wf.jsonl").write_text(
+            "\n".join([
+                json.dumps({"type": "ai-title", "aiTitle": "Workflow Session", "sessionId": "sess-wf"}),
+                json.dumps({
+                    "type": "file-history-delta",
+                    "trackingPath": str(self.project_root / "dass_aos" / "telemetry.py"),
+                    "timestamp": "2026-11-18T10:01:00Z",
+                }),
+                json.dumps({
+                    "type": "assistant",
+                    "timestamp": "2026-11-18T10:01:10Z",
+                    "message": {
+                        "stop_reason": "tool_use",
+                        "content": [
+                            {
+                                "type": "tool_use",
+                                "id": "tu-wf",
+                                "name": "Workflow",
+                                "input": {"scriptPath": str(self.project_root / ".claude" / "workflows" / "coordinar.js")},
+                            },
+                            {
+                                "type": "tool_use",
+                                "id": "tu-sk",
+                                "name": "Skill",
+                                "input": {"skill": "phased-delivery", "args": "Fase 2"},
+                            },
+                            {
+                                "type": "tool_use",
+                                "id": "tu-bg",
+                                "name": "Bash",
+                                "input": {"command": "python -m unittest", "run_in_background": True},
+                            },
+                            {
+                                "type": "tool_use",
+                                "id": "tu-ed",
+                                "name": "Edit",
+                                "input": {"file_path": str(self.project_root / "dass_aos" / "tui" / "app.py")},
+                            },
+                        ],
+                    },
+                }),
+                json.dumps({
+                    "type": "user",
+                    "timestamp": "2026-11-18T10:01:20Z",
+                    "message": {
+                        "content": [
+                            {"type": "tool_result", "tool_use_id": "tu-wf", "content": "ok"},
+                            {"type": "tool_result", "tool_use_id": "tu-sk", "content": "ok"},
+                            {"type": "tool_result", "tool_use_id": "tu-bg", "content": "ok"},
+                            {"type": "tool_result", "tool_use_id": "tu-ed", "content": "ok"},
+                        ]
+                    },
+                }),
+            ]) + "\n",
+            encoding="utf-8",
+        )
+
+        # 2. Antigravity session with run_workflow, invoke_subagent, schedule, edit_file, and background task log
+        conv_id = "conv-wf"
+        seen_file = self.project_root / ".aos" / "native" / "antigravity-seen.txt"
+        seen_file.parent.mkdir(parents=True, exist_ok=True)
+        seen_file.write_text(f"{conv_id}\n", encoding="utf-8")
+        brain_dir = self.agy_home / "brain" / conv_id / ".system_generated"
+        (brain_dir / "logs").mkdir(parents=True)
+        (brain_dir / "tasks").mkdir(parents=True)
+        (brain_dir / "tasks" / "task-77.log").write_text("Created At: 2026-11-18T10:05:00Z\nDone\n", encoding="utf-8")
+        (brain_dir / "logs" / "transcript.jsonl").write_text(
+            "\n".join([
+                json.dumps({
+                    "step_index": 1,
+                    "type": "PLANNER_RESPONSE",
+                    "status": "DONE",
+                    "created_at": "2026-11-18T10:05:10Z",
+                    "tool_calls": [
+                        {
+                            "name": "run_workflow",
+                            "arguments": {"ScriptPath": "workflows/audit.py", "Description": "Audit all modules"},
+                        },
+                        {
+                            "name": "invoke_subagent",
+                            "arguments": {"Role": "Security Verifier", "TypeName": "research"},
+                        },
+                        {
+                            "name": "write_file",
+                            "arguments": {"Path": str(self.project_root / "dass_aos" / "tui" / "controller.py")},
+                        },
+                    ],
+                }),
+            ]) + "\n",
+            encoding="utf-8",
+        )
+
+        snap = collect_telemetry(self.project_root, claude_home=self.claude_home, antigravity_home=self.agy_home)
+        by_tool = {s.tool: s for s in snap.sessions}
+
+        cc = by_tool["claude-code"]
+        self.assertTrue(any("coordinar.js" in w for w in cc.workflows))
+        self.assertTrue(any("phased-delivery" in w for w in cc.workflows))
+        self.assertTrue(any("reviewer" in sub or "Lens review: security" in sub for sub in cc.subagents))
+        self.assertTrue(any("qa-worker" in sub for sub in cc.subagents))
+        self.assertIn("dass_aos/telemetry.py", cc.touched_files)
+        self.assertIn("dass_aos/tui/app.py", cc.touched_files)
+
+        sub_tasks = [t for t in cc.tasks if t.id == "agent-a111"]
+        self.assertEqual(len(sub_tasks), 1)
+        self.assertEqual(sub_tasks[0].kind, "subagent")
+        self.assertEqual(sub_tasks[0].status, "running")
+        self.assertGreater(sub_tasks[0].started_at, 0.0)
+        self.assertGreaterEqual(sub_tasks[0].updated_at, sub_tasks[0].started_at)
+        self.assertAlmostEqual(sub_tasks[0].duration_seconds, 150.0, places=0)
+
+        ag = by_tool["antigravity"]
+        self.assertTrue(any("audit.py" in w or "Audit all modules" in w for w in ag.workflows))
+        self.assertIn("dass_aos/tui/controller.py", ag.touched_files)
+        self.assertTrue(any(t.kind == "workflow" for t in ag.tasks))
+        self.assertTrue(all(t.started_at > 0 and t.updated_at >= t.started_at for t in ag.tasks))
+
+    def test_detects_pending_status_and_reason_for_claude_and_antigravity_and_emits_event(self):
+        from dass_aos.telemetry import _encode_claude_cwd, collect_telemetry, diff_snapshots
+
+        proj_dir = self.claude_home / "projects" / _encode_claude_cwd(self.project_root)
+        proj_dir.mkdir(parents=True)
+        cc_jsonl = proj_dir / "sess-pend.jsonl"
+        cc_jsonl.write_text(
+            json.dumps({
+                "type": "assistant",
+                "timestamp": "2026-11-18T11:00:00Z",
+                "message": {
+                    "stop_reason": "tool_use",
+                    "content": [
+                        {
+                            "type": "tool_use",
+                            "id": "tu-ask",
+                            "name": "AskUserQuestion",
+                            "input": {
+                                "questions": [{"question": "¿Aprobamos la Fase 2?"}],
+                            },
+                        }
+                    ],
+                },
+            }) + "\n",
+            encoding="utf-8",
+        )
+
+        conv_id = "conv-pend"
+        seen_file = self.project_root / ".aos" / "native" / "antigravity-seen.txt"
+        seen_file.parent.mkdir(parents=True, exist_ok=True)
+        seen_file.write_text(f"{conv_id}\n", encoding="utf-8")
+        agy_logs = self.agy_home / "brain" / conv_id / ".system_generated" / "logs"
+        agy_logs.mkdir(parents=True)
+        agy_jsonl = agy_logs / "transcript.jsonl"
+        agy_jsonl.write_text(
+            json.dumps({
+                "step_index": 0,
+                "type": "USER_INPUT",
+                "status": "DONE",
+                "created_at": "2026-11-18T11:00:00Z",
+                "content": "Hola",
+            }) + "\n",
+            encoding="utf-8",
+        )
+
+        snap1 = collect_telemetry(self.project_root, claude_home=self.claude_home, antigravity_home=self.agy_home)
+        cc_sess = next(s for s in snap1.sessions if s.tool == "claude-code")
+        self.assertEqual(cc_sess.status, "pending")
+        self.assertIn("¿Aprobamos la Fase 2?", cc_sess.pending_reason)
+
+        # Now Antigravity enters pending via ask_question, while Claude receives its tool_result
+        with cc_jsonl.open("a", encoding="utf-8") as fh:
+            fh.write(
+                json.dumps({
+                    "type": "user",
+                    "timestamp": "2026-11-18T11:01:00Z",
+                    "message": {"content": [{"type": "tool_result", "tool_use_id": "tu-ask", "content": "Sí"}]},
+                }) + "\n"
+            )
+        with agy_jsonl.open("a", encoding="utf-8") as fh:
+            fh.write(
+                json.dumps({
+                    "step_index": 1,
+                    "type": "PLANNER_RESPONSE",
+                    "status": "DONE",
+                    "created_at": "2026-11-18T11:01:05Z",
+                    "tool_calls": [
+                        {
+                            "name": "ask_question",
+                            "args": {"questions": json.dumps([{"question": "¿Dónde ubicar la terminal?"}])},
+                        }
+                    ],
+                }) + "\n"
+            )
+
+        snap2 = collect_telemetry(self.project_root, claude_home=self.claude_home, antigravity_home=self.agy_home)
+        cc_sess2 = next(s for s in snap2.sessions if s.tool == "claude-code")
+        ag_sess2 = next(s for s in snap2.sessions if s.tool == "antigravity")
+        self.assertNotEqual(cc_sess2.status, "pending")
+        self.assertEqual(cc_sess2.pending_reason, "")
+        self.assertEqual(ag_sess2.status, "pending")
+        self.assertIn("¿Dónde ubicar la terminal?", ag_sess2.pending_reason)
+
+        events = diff_snapshots(snap1, snap2)
+        self.assertTrue(any(ev.level == "warn" and "¿Dónde ubicar la terminal?" in ev.message for ev in events))
+
+    def test_collect_antigravity_discovers_cli_store_and_summary_metadata(self):
+        import sqlite3
+        from dass_aos.telemetry import collect_telemetry
+
+        gemini_root = self.temp_dir / ".gemini"
+        ide_home = gemini_root / "antigravity"
+        cli_home = gemini_root / "antigravity-cli"
+        ide_id = "ide-1111-2222"
+        cli_id = "cli-3333-4444"
+
+        for store, cid, app_dir, title, prompt in [
+            (ide_home, ide_id, "antigravity", "IDE Session Title", "Hola desde IDE"),
+            (cli_home, cli_id, "antigravity-cli", "CLI Session Title", "Hola desde agy CLI"),
+        ]:
+            logs_dir = store / "brain" / cid / ".system_generated" / "logs"
+            logs_dir.mkdir(parents=True)
+            (store / "conversations").mkdir(parents=True)
+            (store / "conversations" / f"{cid}.db").write_bytes(b"SQLite format 3\x00")
+            (logs_dir / "transcript.jsonl").write_text(
+                json.dumps({"step_index": 0, "type": "USER_INPUT", "status": "DONE", "content": prompt}) + "\n",
+                encoding="utf-8",
+            )
+            db_p = store / "conversation_summaries.db"
+            con = sqlite3.connect(str(db_p))
+            con.execute(
+                "CREATE TABLE conversation_summaries "
+                "(conversation_id TEXT, title TEXT, workspace_uris TEXT, app_data_dir TEXT)"
+            )
+            ws_uri = self.project_root.resolve().as_uri()
+            con.execute(
+                "INSERT INTO conversation_summaries VALUES (?, ?, ?, ?)",
+                (cid, title, json.dumps([ws_uri]), app_dir),
+            )
+            con.commit()
+            con.close()
+
+        snap = collect_telemetry(self.project_root, claude_home=self.claude_home, antigravity_home=ide_home)
+        by_id = {s.session_id: s for s in snap.sessions if s.tool == "antigravity"}
+        self.assertIn(ide_id, by_id)
+        self.assertIn(cli_id, by_id)
+        self.assertEqual(by_id[ide_id].summary_title, "IDE Session Title")
+        self.assertIn("agy-ide", by_id[ide_id].meta)
+        self.assertEqual(by_id[cli_id].summary_title, "CLI Session Title")
+        self.assertIn("agy-cli", by_id[cli_id].meta)
+
+    def test_recovers_evicted_ide_session_and_non_empty_cli_forks_without_cross_project_leak(self):
+        import sqlite3
+        from dass_aos.telemetry import collect_telemetry
+
+        gemini_root = self.temp_dir / "gemini_evicted"
+        ide_home = gemini_root / "antigravity"
+        cli_home = gemini_root / "antigravity-cli"
+        evicted_id = "evicted-ide-1111"
+        other_proj_id = "other-proj-2222"
+        cli_fork_id = "cli-fork-3333"
+        empty_stub_id = "cli-empty-4444"
+
+        # 1. Evicted IDE session: missing from conversation_summaries.db, but brain/transcript matches project_root
+        ev_logs = ide_home / "brain" / evicted_id / ".system_generated" / "logs"
+        ev_logs.mkdir(parents=True)
+        (ide_home / "conversations").mkdir(parents=True)
+        (ide_home / "conversations" / f"{evicted_id}.db").write_bytes(b"SQLite format 3\x00")
+        (ev_logs / "transcript.jsonl").write_text(
+            json.dumps({
+                "step_index": 0,
+                "type": "USER_INPUT",
+                "status": "DONE",
+                "content": f"Revisar {self.project_root.resolve()}",
+            }) + "\n",
+            encoding="utf-8",
+        )
+
+        # 2. Session indexed under a DIFFERENT workspace (even if transcript mentions project_root, MUST NOT leak)
+        ot_logs = ide_home / "brain" / other_proj_id / ".system_generated" / "logs"
+        ot_logs.mkdir(parents=True)
+        (ot_logs / "transcript.jsonl").write_text(
+            json.dumps({
+                "step_index": 0,
+                "type": "USER_INPUT",
+                "status": "DONE",
+                "content": f"Mentioning {self.project_root.resolve()} from another repo",
+            }) + "\n",
+            encoding="utf-8",
+        )
+
+        # 3. CLI fork with empty title + no transcript.jsonl yet, but step_count=184 and preview in summaries DB
+        (cli_home / "brain" / cli_fork_id).mkdir(parents=True)
+        (cli_home / "brain" / empty_stub_id).mkdir(parents=True)
+        (cli_home / "conversations").mkdir(parents=True)
+        (cli_home / "conversations" / f"{cli_fork_id}.db").write_bytes(b"SQLite format 3\x00")
+        (cli_home / "conversations" / f"{empty_stub_id}.db").write_bytes(b"SQLite format 3\x00")
+
+        ide_db = ide_home / "conversation_summaries.db"
+        con = sqlite3.connect(str(ide_db))
+        con.execute(
+            "CREATE TABLE conversation_summaries "
+            "(conversation_id TEXT, title TEXT, workspace_uris TEXT, app_data_dir TEXT, step_count INT, preview TEXT)"
+        )
+        other_uri = (self.temp_dir / "other_repo").resolve().as_uri()
+        con.execute(
+            "INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?, ?)",
+            (other_proj_id, "Other Repo", json.dumps([other_uri]), "antigravity", 10, "other"),
+        )
+        con.commit()
+        con.close()
+
+        cli_db = cli_home / "conversation_summaries.db"
+        con2 = sqlite3.connect(str(cli_db))
+        con2.execute(
+            "CREATE TABLE conversation_summaries "
+            "(conversation_id TEXT, title TEXT, workspace_uris TEXT, app_data_dir TEXT, step_count INT, preview TEXT)"
+        )
+        ws_uri = self.project_root.resolve().as_uri()
+        con2.execute(
+            "INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?, ?)",
+            (cli_fork_id, "", json.dumps([ws_uri]), "antigravity-cli", 184, "Sesion fork CLI real"),
+        )
+        con2.execute(
+            "INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?, ?)",
+            (empty_stub_id, "", json.dumps([ws_uri]), "antigravity-cli", 0, ""),
+        )
+        con2.commit()
+        con2.close()
+
+        snap = collect_telemetry(self.project_root, claude_home=self.claude_home, antigravity_home=ide_home)
+        by_id = {s.session_id: s for s in snap.sessions if s.tool == "antigravity"}
+        self.assertIn(evicted_id, by_id)
+        self.assertIn("agy-ide", by_id[evicted_id].meta)
+        self.assertIn(cli_fork_id, by_id)
+        self.assertEqual(by_id[cli_fork_id].title, "Sesion fork CLI real")
+        self.assertNotIn(other_proj_id, by_id)
+        self.assertNotIn(empty_stub_id, by_id)
+
+    def test_rtk_gain_parser_handles_output_timeout_malformed_and_absent(self):
+        from dass_aos.telemetry import collect_rtk_gain, parse_rtk_gain_output
+        try:
+            from dass_aos.tui.widgets import format_rtk_gain_banner
+        except ImportError:
+            format_rtk_gain_banner = None
+
+        # 1. Valid output parsing (both plain and human-formatted k/M tokens + percentage)
+        g1 = parse_rtk_gain_output("Total commands: 42\nTokens saved: 128,450 (64.2%)\n")
+        self.assertTrue(g1.available)
+        self.assertEqual(g1.saved_tokens, 128450)
+        self.assertAlmostEqual(g1.saved_pct, 64.2, places=1)
+        self.assertEqual(g1.commands, 42)
+
+        g2 = parse_rtk_gain_output("RTK Token Savings: 18.5k tokens (71%) across 15 commands")
+        self.assertTrue(g2.available)
+        self.assertEqual(g2.saved_tokens, 18500)
+        self.assertAlmostEqual(g2.saved_pct, 71.0, places=1)
+
+        # 2. Malformed output never crashes
+        g_bad = parse_rtk_gain_output("basura sin numeros utiles")
+        self.assertTrue(g_bad.available)
+        self.assertEqual(g_bad.saved_tokens, 0)
+        self.assertEqual(g_bad.saved_pct, 0.0)
+
+        # 3. Absent rtk binary
+        with mock.patch("dass_aos.telemetry.shutil.which", return_value=None):
+            g_abs = collect_rtk_gain(force=True)
+        self.assertFalse(g_abs.available)
+        if format_rtk_gain_banner is not None:
+            self.assertIn("rtk", format_rtk_gain_banner(g_abs).plain.lower())
+
+        # 4. Timeout handled defensively
+        with mock.patch("dass_aos.telemetry.shutil.which", return_value="/usr/bin/rtk"), \
+                mock.patch("dass_aos.telemetry.subprocess.run", side_effect=subprocess.TimeoutExpired(cmd="rtk", timeout=2)):
+            g_to = collect_rtk_gain(force=True)
+        self.assertTrue(g_to.available)
+        self.assertEqual(g_to.saved_tokens, 0)
+
+        # 5. Banner when installed with savings
+        if format_rtk_gain_banner is not None:
+            banner = format_rtk_gain_banner(g1).plain
+            self.assertIn("Ahorro RTK", banner)
+            self.assertIn("128.4k", banner)
+            self.assertIn("64%", banner)
+
+    def test_collect_telemetry_handles_permission_error_on_agent_homes(self):
+        from dass_aos.telemetry import collect_telemetry
+
+        real_exists = Path.exists
+        real_is_dir = Path.is_dir
+        real_is_file = Path.is_file
+        blocked_roots = (str(self.claude_home), str(self.agy_home))
+
+        def _guarded_exists(p: Path) -> bool:
+            if any(str(p).startswith(r) for r in blocked_roots):
+                raise PermissionError(13, "Access denied", str(p))
+            return real_exists(p)
+
+        def _guarded_is_dir(p: Path) -> bool:
+            if any(str(p).startswith(r) for r in blocked_roots):
+                raise PermissionError(13, "Access denied", str(p))
+            return real_is_dir(p)
+
+        def _guarded_is_file(p: Path) -> bool:
+            if any(str(p).startswith(r) for r in blocked_roots):
+                raise PermissionError(13, "Access denied", str(p))
+            return real_is_file(p)
+
+        with mock.patch.object(Path, "exists", _guarded_exists), \
+                mock.patch.object(Path, "is_dir", _guarded_is_dir), \
+                mock.patch.object(Path, "is_file", _guarded_is_file):
+            snap = collect_telemetry(
+                self.project_root,
+                claude_home=self.claude_home,
+                antigravity_home=self.agy_home,
+            )
+        self.assertEqual(snap.sessions, [])
+        self.assertEqual(snap.tasks, [])
+        self.assertIsNotNone(snap.status_report)
+
+    def test_git_porcelain_z_and_resilient_file_diff_edge_cases(self):
+        from dass_aos.telemetry import _parse_porcelain_z, collect_telemetry, read_git_file_diff
+
+        # 1. Porcelain -z parsing: unicode, spaces, literal " -> ", renames, conflicts
+        raw_z = (
+            "## feat/resilient...origin/feat/resilient\x00"
+            "R  nuevo diseño.md\x00viejo diseño.md\x00"
+            "?? carpeta con espacios/a -> b.txt\x00"
+            "UU conflicto.py\x00"
+        )
+        branch, changes = _parse_porcelain_z(raw_z)
+        self.assertEqual(branch, "feat/resilient")
+        self.assertEqual(len(changes), 3)
+        self.assertEqual(changes[0].path, "nuevo diseño.md")
+        self.assertEqual(changes[0].orig_path, "viejo diseño.md")
+        self.assertEqual(changes[1].path, "carpeta con espacios/a -> b.txt")
+        self.assertEqual(changes[2].code, "UU")
+
+        # 2. Real git repo exercising untracked binary, empty, huge line, MM staged+unstaged, rename, delete
+        subprocess.run(["git", "init"], cwd=str(self.project_root), check=True, capture_output=True)
+        subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=str(self.project_root), check=True)
+        subprocess.run(["git", "config", "user.name", "Test"], cwd=str(self.project_root), check=True)
+
+        (self.project_root / "doc.md").write_text("# Título\n\nLinea 1\n", encoding="utf-8")
+        (self.project_root / "orig.py").write_text("x = 1\ny = 2\n", encoding="utf-8")
+        (self.project_root / "gone.md").write_text("# Borrar\n", encoding="utf-8")
+        subprocess.run(["git", "add", "doc.md", "orig.py", "gone.md"], cwd=str(self.project_root), check=True)
+        subprocess.run(["git", "commit", "-m", "init"], cwd=str(self.project_root), check=True, capture_output=True)
+
+        # Untracked binary
+        (self.project_root / "logo.png").write_bytes(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR" + b"\x00" * 64)
+        bin_diff = read_git_file_diff(self.project_root, "logo.png")
+        self.assertIn("=== BINARIO ===", bin_diff)
+        self.assertIn(".png", bin_diff)
+
+        # Untracked empty
+        (self.project_root / "vacio.txt").write_text("", encoding="utf-8")
+        empty_diff = read_git_file_diff(self.project_root, "vacio.txt")
+        self.assertIn("=== ARCHIVO NUEVO (vacío) ===", empty_diff)
+
+        # Untracked markdown & huge minified single line
+        (self.project_root / "nuevo.md").write_text("# Nuevo doc\n\nContenido\n", encoding="utf-8")
+        md_new_diff = read_git_file_diff(self.project_root, "nuevo.md")
+        self.assertTrue(md_new_diff.startswith("=== ARCHIVO NUEVO (untracked) ==="))
+        self.assertIn("+# Nuevo doc", md_new_diff)
+
+        (self.project_root / "bundle.min.js").write_text("var a='" + ("x" * 5000) + "';\n", encoding="utf-8")
+        min_diff = read_git_file_diff(self.project_root, "bundle.min.js")
+        self.assertIn("chars)", min_diff)
+
+        # Staged + Unstaged (MM)
+        (self.project_root / "doc.md").write_text("# Título\n\nLinea 1 staged\n", encoding="utf-8")
+        subprocess.run(["git", "add", "doc.md"], cwd=str(self.project_root), check=True)
+        (self.project_root / "doc.md").write_text("# Título\n\nLinea 1 staged\nLinea 2 unstaged\n", encoding="utf-8")
+        mm_diff = read_git_file_diff(self.project_root, "doc.md")
+        self.assertIn("=== STAGED (índice) ===", mm_diff)
+        self.assertIn("=== UNSTAGED (working tree) ===", mm_diff)
+
+        # Rename (R)
+        subprocess.run(["git", "mv", "orig.py", "renombrado.py"], cwd=str(self.project_root), check=True)
+        ren_diff = read_git_file_diff(self.project_root, "renombrado.py", orig_path="orig.py")
+        self.assertIn("rename from orig.py", ren_diff)
+        self.assertIn("rename to renombrado.py", ren_diff)
+
+        # Delete (D)
+        (self.project_root / "gone.md").unlink()
+        del_diff = read_git_file_diff(self.project_root, "gone.md")
+        self.assertIn("deleted file mode", del_diff)
+
+        # Collect snapshot picks up orig_path cleanly via -z
+        snap = collect_telemetry(self.project_root, claude_home=self.claude_home, antigravity_home=self.agy_home)
+        by_path = {c.path: c for c in snap.git.changes}
+        self.assertIn("renombrado.py", by_path)
+        self.assertEqual(by_path["renombrado.py"].orig_path, "orig.py")
+
+    def test_normalize_model_name_always_lowercase(self):
+        from dass_aos.telemetry import _normalize_model_name
+
+        self.assertEqual(_normalize_model_name("Claude-Sonnet-4-6-20251001", "claude-code"), "claude-sonnet-4-6")
+        self.assertEqual(_normalize_model_name("models/Gemini-2.5-Pro", "antigravity"), "gemini-2.5-pro")
+        self.assertEqual(_normalize_model_name("MODEL_PLACEHOLDER_M26", "antigravity"), "model_placeholder_m26")
+        self.assertEqual(_normalize_model_name("AUTO", "claude-code"), "claude (default)")
+        self.assertEqual(_normalize_model_name("", "antigravity"), "gemini (antigravity)")
+
+    def test_format_local_hms_converts_utc_iso_to_local_time(self):
+        import datetime as dt
+
+        from dass_aos.telemetry import _format_local_hms
+
+        utc_iso = "2026-11-24T19:58:12Z"
+        expected = dt.datetime.fromtimestamp(
+            dt.datetime(2026, 11, 24, 19, 58, 12, tzinfo=dt.timezone.utc).timestamp()
+        ).strftime("%H:%M:%S")
+        self.assertEqual(_format_local_hms(utc_iso), expected)
+        self.assertEqual(_format_local_hms(""), "--:--:--")
+
+
+
+

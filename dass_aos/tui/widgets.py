@@ -2,14 +2,16 @@
 from __future__ import annotations
 
 import datetime as dt
+import difflib
 import re
 from collections import Counter
-from typing import Iterable, Optional, Sequence
+from pathlib import Path
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from rich.text import Text
 
 from ..status import CHECKING, NEEDS_DECISION, READY, WORKING
-from ..telemetry import AgentSessionInfo, LiveEvent, TelemetrySnapshot
+from ..telemetry import AgentSessionInfo, AgentTaskInfo, LiveEvent, RtkGainInfo, TelemetrySnapshot
 
 
 def format_tokens_compact(n: int) -> str:
@@ -21,17 +23,42 @@ def format_tokens_compact(n: int) -> str:
     return str(n)
 
 
-def token_bar(part: int, total: int, width: int = 10, color: str = "#8aa8cc") -> Text:
-    """Render a compact proportional usage bar."""
+def semantic_bar(
+    ratio: float,
+    width: int = 10,
+    good_high: bool = False,
+    fixed_color: Optional[str] = None,
+    track_color: str = "#182436",
+) -> Text:
+    """Clean single-tone semantic meter (`█` filled + dark track):
+    - `fixed_color`: uses that exact hue.
+    - `good_high=True` (e.g. Cache Hit %, Plan progress %): >=70% emerald, >=40% amber, <40% coral.
+    - `good_high=False` (e.g. Budget usage %, Thinking overhead %): <=60% emerald, <=85% amber, >85% coral.
+    """
     t = Text(no_wrap=True)
-    if total <= 0:
-        t.append("█" * width, style="#1e293b")
-        return t
-    ratio = max(0.0, min(1.0, part / total))
-    filled = max(1 if part > 0 else 0, int(round(width * ratio)))
-    t.append("█" * filled, style=color)
-    t.append("█" * (width - filled), style="#1e293b")
+    clamped = max(0.0, min(1.0, float(ratio)))
+    filled = max(1 if clamped > 0 else 0, int(round(width * clamped)))
+    if fixed_color:
+        color = fixed_color
+    elif good_high:
+        color = "#34d399" if clamped >= 0.70 else ("#fbbf24" if clamped >= 0.40 else "#f87171")
+    else:
+        color = "#34d399" if clamped <= 0.60 else ("#fbbf24" if clamped <= 0.85 else "#f87171")
+    if filled > 0:
+        t.append("█" * filled, style=color)
+    if width > filled:
+        t.append("█" * (width - filled), style=track_color)
     return t
+
+
+def token_bar(part: int, total: int, width: int = 10, color: str = "#8aa8cc") -> Text:
+    """Render a clean proportional usage bar for tables."""
+    if total <= 0:
+        return Text("█" * width, style="#182436", no_wrap=True)
+    ratio = max(0.0, min(1.0, part / total))
+    if color == "#34d399":
+        return semantic_bar(ratio, width=width, good_high=True)
+    return semantic_bar(ratio, width=width, fixed_color=color)
 
 
 def _clip(text: str, limit: int) -> str:
@@ -105,212 +132,963 @@ def state_badge(state: str) -> Text:
     return Text(label, style=style, no_wrap=True)
 
 
-def progress_bar_text(done: int, total: int, width: int = 12) -> Text:
-    """Render a crisp dual-tone progress bar that stays on one line."""
+def progress_bar_text(done: int, total: int, width: int = 10) -> Text:
+    """Render a clean semantic progress bar with percentage and phase count on one line."""
     out = Text(no_wrap=True)
     if total <= 0:
         out.append("sin fases definidas", style="#64748b")
         return out
     pct = max(0.0, min(1.0, done / total))
-    filled = int(round(width * pct))
     color = "#34d399" if done == total else ("#fbbf24" if done > 0 else "#38bdf8")
-    out.append("█" * filled, style=color)
-    out.append("█" * (width - filled), style="#24324d")
+    out.append_text(semantic_bar(pct, width=width, fixed_color=color))
     out.append(f" {done}/{total} ({int(pct * 100)}%)", style=f"bold {color}")
     return out
 
 
+def _fit_kpi_lines(lines: Sequence[Text], inner_width: int) -> Text:
+    """Truncate each styled KPI line to `inner_width` so cards never wrap at narrow widths."""
+    limit = max(12, inner_width)
+    out = Text(no_wrap=True, overflow="ellipsis")
+    for idx, line in enumerate(lines):
+        if idx > 0:
+            out.append("\n")
+        clipped = line.copy()
+        clipped.truncate(limit, overflow="ellipsis")
+        out.append_text(clipped)
+    return out
+
+
 def format_kpi_plan(snap: TelemetrySnapshot, inner_width: int = 28) -> Text:
-    """Build compact 4-line KPI card 1: Estado y avance del plan."""
+    """KPI 1 (Estado & Plan): Progress bar ONLY when an active plan exists; clean status summary when READY."""
     rep = snap.status_report
-    t = Text(no_wrap=True, overflow="ellipsis")
-    t.append_text(state_badge(rep.state))
-    t.append("\n")
+    led_color = "#34d399" if rep.state == READY else ("#fbbf24" if rep.state == WORKING else ("#38bdf8" if rep.state == CHECKING else "#f87171"))
+    l1 = Text(no_wrap=True)
+    l1.append("● ", style=f"bold {led_color}")
+    l1.append_text(state_badge(rep.state))
     if rep.plan:
         title = rep.plan.title
         if title.lower().startswith("plan:"):
             title = title[5:].strip()
-        t.append(_clip(title, inner_width) + "\n", style="bold #f8fafc")
-        bar_w = max(8, min(14, inner_width - 14))
-        t.append_text(progress_bar_text(rep.plan.done, rep.plan.total, width=bar_w))
+        l2 = Text(_clip(title, inner_width), style="bold #f8fafc", no_wrap=True)
+        l3 = Text(no_wrap=True)
+        l3.append("Fases: ", style="#94a3b8")
+        bar_w = max(5, min(11, inner_width - 18))
+        l3.append_text(progress_bar_text(rep.plan.done, rep.plan.total, width=bar_w))
+        lines = [l1, l2, l3]
         if rep.next_task:
-            t.append("\n▸ " + _clip(rep.next_task, max(10, inner_width - 2)), style="#cbd5e1")
+            lines.append(Text("▸ " + _clip(rep.next_task, max(10, inner_width - 2)), style="#8aa8cc", no_wrap=True))
+        return _fit_kpi_lines(lines, inner_width)
+    l1.append(" Sin plan" if inner_width < 29 else "  Sin plan activo", style="#94a3b8")
+    l2 = Text(f"Archivados: {len(snap.archived_plans)} plan(es)", style="#cbd5e1", no_wrap=True)
+    if snap.archived_plans:
+        l3 = Text(f"Último: {snap.archived_plans[-1].stem}", style="#8aa8cc", no_wrap=True)
     else:
-        t.append("Sin plan activo\n", style="#94a3b8")
-        t.append("aos plan new feature", style="#64748b")
-    return t
+        l3 = Text("Workspace listo", style="#8aa8cc", no_wrap=True)
+    l4 = Text("▸ aos plan new …" if inner_width < 30 else "▸ aos plan new feature --title …", style="#64748b", no_wrap=True)
+    return _fit_kpi_lines([l1, l2, l3, l4], inner_width)
 
 
 def format_kpi_agents(snap: TelemetrySnapshot, inner_width: int = 28) -> Text:
-    """Build compact 4-line KPI card 2: Claude Code, Antigravity & Tasks."""
-    t = Text(no_wrap=True, overflow="ellipsis")
+    """KPI 2 (Agentes & Tasks): Clean key-value summary without decorative bars."""
     running_sessions = [s for s in snap.sessions if s.status in ("running", "busy", "active")]
+    pending_sessions = [s for s in snap.sessions if s.status == "pending"]
     running_tasks = [tk for tk in snap.tasks if tk.status in ("running", "in_progress")]
 
     claude_n = sum(1 for s in snap.sessions if s.tool == "claude-code")
     agy_n = sum(1 for s in snap.sessions if s.tool == "antigravity")
-    sub_n = sum(len(s.subagents) for s in snap.sessions)
 
-    t.append(f"{len(snap.sessions)} sesión(es)", style="bold #f8fafc")
-    if running_sessions:
-        t.append(f" · ● {len(running_sessions)} act.", style="bold #34d399")
-    t.append("\n")
-    t.append(f"Claude: {claude_n}", style="#fbbf24" if claude_n else "#64748b")
-    t.append(" · ", style="#475569")
-    t.append(f"Agy: {agy_n}\n", style="#38bdf8" if agy_n else "#64748b")
-    t.append(f"Tasks bg: {len(snap.tasks)}", style="#e2e8f0")
-    if running_tasks:
-        t.append(f" ({len(running_tasks)} run)", style="bold #fbbf24")
+    led = "#fbbf24" if pending_sessions else ("#34d399" if running_sessions else "#8aa8cc")
+    l1 = Text(no_wrap=True)
+    l1.append("● ", style=f"bold {led}")
+    l1.append(f"Activas: {len(running_sessions)}", style="bold #34d399" if running_sessions else "bold #f8fafc")
+    if pending_sessions:
+        l1.append(f" (!{len(pending_sessions)})", style="bold #fbbf24")
+    l1.append(f" │ Tot: {len(snap.sessions)}" if inner_width < 27 else f" │ Total: {len(snap.sessions)}", style="#94a3b8")
+
+    l2 = Text(no_wrap=True)
+    if inner_width < 29:
+        l2.append("CC: ", style="#94a3b8")
+        l2.append(f"{claude_n}", style="bold #d9b15f" if claude_n else "#64748b")
+        l2.append(" · Agy: ", style="#94a3b8")
+        l2.append(f"{agy_n}", style="bold #8aa8cc" if agy_n else "#64748b")
+    else:
+        l2.append("Claude: ", style="#94a3b8")
+        l2.append(f"{claude_n}", style="bold #d9b15f" if claude_n else "#64748b")
+        l2.append(" · Antigravity: ", style="#94a3b8")
+        l2.append(f"{agy_n}", style="bold #8aa8cc" if agy_n else "#64748b")
+
+    l3 = Text(no_wrap=True)
+    l3.append("Tasks bg: ", style="#94a3b8")
+    l3.append(f"{len(running_tasks)} run", style="bold #fbbf24" if running_tasks else "#cbd5e1")
+    l3.append(f" / {len(snap.tasks)}", style="#64748b")
+
     tok = snap.tokens
     if tok.input_tokens or tok.output_tokens:
-        tok_line = f"\nTok: {format_tokens_compact(tok.input_tokens)} in · {format_tokens_compact(tok.output_tokens)} out"
-        t.append(_clip(tok_line.lstrip("\n"), inner_width) if len(tok_line) - 1 > inner_width else tok_line, style="#8aa8cc")
-        if not tok_line.startswith("\n"):
-            pass
+        tok_line = f"Tok: {format_tokens_compact(tok.input_tokens)} in · {format_tokens_compact(tok.output_tokens)} out"
+        if tok.total_cost_usd > 0:
+            prefix = "~$" if tok.cost_estimated else "$"
+            tok_line += f" ({prefix}{tok.total_cost_usd:.0f})"
+        l4 = Text(tok_line, style="#8aa8cc", no_wrap=True)
     else:
-        t.append(f"\nSubagentes: {sub_n}", style="#94a3b8")
-    return t
+        sub_n = sum(len(s.subagents) for s in snap.sessions)
+        l4 = Text(f"Subagentes: {sub_n}", style="#94a3b8", no_wrap=True)
+    return _fit_kpi_lines([l1, l2, l3, l4], inner_width)
 
 
 def format_kpi_git(snap: TelemetrySnapshot, inner_width: int = 28) -> Text:
-    """Build compact 4-line KPI card 3: Workspace Git."""
-    t = Text(no_wrap=True, overflow="ellipsis")
+    """KPI 3 (Git Workspace): Clean key-value summary of branch, modified/untracked files, and last commit."""
     if not snap.git.available:
-        t.append("No es repositorio Git", style="#64748b")
-        return t
-    t.append("⎇ ", style="#34d399")
-    t.append(_clip(snap.git.branch, max(10, inner_width - 2)) + "\n", style="bold #f8fafc")
+        return _fit_kpi_lines([Text("○ No es repositorio Git", style="#64748b", no_wrap=True)], inner_width)
+    led = "#34d399" if snap.git.clean else "#fbbf24"
+    l1 = Text(no_wrap=True)
+    l1.append("● ", style=f"bold {led}")
+    l1.append("⎇ ", style="#34d399")
+    l1.append(snap.git.branch, style="bold #f8fafc")
     if snap.git.clean:
-        t.append("✓ Árbol limpio\n", style="#34d399")
+        l2 = Text("Estado: ✓ Árbol limpio", style="bold #34d399", no_wrap=True)
+        l3 = Text("0 archivos pendientes", style="#94a3b8", no_wrap=True)
     else:
         total = len(snap.git.changes)
         untracked = sum(1 for c in snap.git.changes if "?" in c.code)
         modified = total - untracked
-        t.append(f"{total} cambio(s)\n", style="bold #fbbf24")
-        t.append(f"{modified} mod · {untracked} sin track\n", style="#94a3b8")
+        l2 = Text(no_wrap=True)
+        l2.append("Estado: ", style="#94a3b8")
+        l2.append(f"{total} cambios" if inner_width < 30 else f"{total} cambio(s) sin commit", style="bold #fbbf24")
+        l3 = Text(
+            f"Mod: {modified} · Nuevos: {untracked}" if inner_width < 28 else f"Modificados: {modified} · Nuevos: {untracked}",
+            style="#cbd5e1",
+            no_wrap=True,
+        )
+    lines = [l1, l2, l3]
     if snap.git.recent_commits:
-        t.append(_clip(snap.git.recent_commits[0], inner_width), style="#64748b")
-    return t
+        lines.append(Text(f"HEAD: {snap.git.recent_commits[0]}", style="#8aa8cc", no_wrap=True))
+    return _fit_kpi_lines(lines, inner_width)
 
 
 def format_kpi_health(snap: TelemetrySnapshot, inner_width: int = 28) -> Text:
-    """Build compact 4-line KPI card 4: Salud harness & conocimiento."""
-    t = Text(no_wrap=True, overflow="ellipsis")
+    """KPI 4 (Salud Harness): Doctor status + real Always-On budget meter (~tokens / 3k warn limit)."""
     err_n = sum(1 for f in snap.doctor_findings if f.level == "error")
     warn_n = sum(1 for f in snap.doctor_findings if f.level == "warn")
-    if err_n:
-        t.append(f"✖ doctor: {err_n} err", style="bold #f87171")
-    else:
-        t.append("✓ doctor: 0 err", style="bold #34d399")
-    if warn_n:
-        t.append(f" · {warn_n} warn", style="#fbbf24")
-    t.append("\n")
+    led = "#f87171" if err_n else ("#fbbf24" if warn_n else "#34d399")
+    l1 = Text(no_wrap=True)
+    l1.append("● ", style=f"bold {led}")
+    l1.append("Doctor: ", style="#94a3b8")
+    l1.append(f"{err_n} err", style="bold #f87171" if err_n else "bold #34d399")
+    l1.append(" │ ", style="#475569")
+    l1.append(f"{warn_n} warn", style="bold #fbbf24" if warn_n else "bold #34d399")
+
+    # Real metric with a real cap: Always-On tokens per turn vs 3.0k warning threshold (12,000 chars)
+    always_on = sum(w.est_tokens for w in snap.tokens.harness_weights if w.cost_class == "always-on")
+    always_files = max(1, sum(w.files for w in snap.tokens.harness_weights if w.cost_class == "always-on"))
+    per_file_tok = always_on // always_files
+    budget_ratio = min(1.0, per_file_tok / 3000.0) if per_file_tok else 0.0
+    l2 = Text(no_wrap=True)
+    l2.append("Reglas: ", style="#94a3b8")
+    bar_w = 6 if inner_width < 27 else 7
+    l2.append_text(semantic_bar(budget_ratio, width=bar_w, good_high=False))
+    suffix = f" {format_tokens_compact(per_file_tok)}/3k" if inner_width < 27 else f" {format_tokens_compact(per_file_tok)}/3k tok"
+    l2.append(suffix, style="#cbd5e1")
+
     high_g = sum(1 for g in snap.gotchas if g["severity"] in ("critical", "high"))
-    t.append(f"Gotchas: {len(snap.gotchas)}", style="#e2e8f0")
+    l3 = Text(no_wrap=True)
+    l3.append(f"Gotchas: {len(snap.gotchas)}", style="#e2e8f0")
     if high_g:
-        t.append(f" ({high_g} hi/crit)", style="#f87171")
-    t.append(f"\nSpecs: {len(snap.specs)} · ADRs: {len(snap.adrs)}", style="#94a3b8")
-    if snap.native_tools:
-        up_to_date = all("día" in v.lower() for v in snap.native_tools.values())
-        native_style = "#34d399" if up_to_date else "#fbbf24"
-        t.append(f"\nNativos: {len(snap.native_tools)} tool(s)", style=native_style)
-    return t
+        l3.append(f" ({high_g} hi)", style="bold #f87171")
+    l3.append(f" · Specs: {len(snap.specs)}", style="#94a3b8")
+
+    up_to_date = all("día" in v.lower() for v in snap.native_tools.values()) if snap.native_tools else True
+    l4 = Text(no_wrap=True)
+    l4.append("Nativos: ", style="#94a3b8")
+    status_lbl = ("ok" if up_to_date else "old") if inner_width < 29 else ("al día" if up_to_date else "desact.")
+    l4.append(status_lbl, style="bold #34d399" if up_to_date else "bold #fbbf24")
+    l4.append(f" ({len(snap.native_tools)}) · ADRs: {len(snap.adrs)}", style="#64748b")
+    return _fit_kpi_lines([l1, l2, l3, l4], inner_width)
 
 
 def format_kpi_tok_input(snap: TelemetrySnapshot, inner_width: int = 28) -> Text:
-    """Token tab KPI 1: Fresh input tokens + top category."""
+    """Token tab KPI 1: Input tokens + labeled share of billable tokens + top category."""
     tok = snap.tokens
-    t = Text(no_wrap=True, overflow="ellipsis")
-    t.append(format_tokens_compact(tok.input_tokens) + "\n", style="bold #8aa8cc")
     billable = tok.input_tokens + tok.output_tokens
-    pct_in = int(round((tok.input_tokens / billable) * 100)) if billable else 0
-    t.append(f"{pct_in}% del gasto nuevo\n", style="#cbd5e1")
+    ratio = (tok.input_tokens / billable) if billable else 0.0
+    pct_in = int(round(ratio * 100))
+    l1 = Text(no_wrap=True)
+    l1.append("● ", style="bold #d9b15f")
+    l1.append(f"{format_tokens_compact(tok.input_tokens)} tok", style="bold #f8fafc")
+    l1.append(" enviados", style="#94a3b8")
+
+    l2 = Text(no_wrap=True)
+    l2.append("In/Out: " if inner_width < 28 else "In vs Out: ", style="#94a3b8")
+    l2.append_text(semantic_bar(ratio, width=7 if inner_width < 28 else 8, fixed_color="#d9b15f"))
+    l2.append(f" {pct_in}% in", style="bold #d9b15f")
+
     if tok.by_category:
         top = tok.by_category[0]
-        t.append(_clip(f"Top: {top.name}", inner_width) + "\n", style="#fbbf24")
-        t.append(_clip(f"{format_tokens_compact(top.total_tokens)} tok totales", inner_width), style="#94a3b8")
-    else:
-        t.append("Sin turnos registrados", style="#64748b")
-    return t
+        l3 = Text(f"Top: {top.name}" if inner_width < 28 else f"Mayor gasto: {top.name}", style="#e2e8f0", no_wrap=True)
+        l4 = Text(f"{format_tokens_compact(top.total_tokens)} tok · {top.calls} calls", style="#8aa8cc", no_wrap=True)
+        return _fit_kpi_lines([l1, l2, l3, l4], inner_width)
+    l3 = Text("Sin turnos registrados", style="#64748b", no_wrap=True)
+    return _fit_kpi_lines([l1, l2, l3], inner_width)
 
 
 def format_kpi_tok_cache(snap: TelemetrySnapshot, inner_width: int = 28) -> Text:
-    """Token tab KPI 2: Prompt cache reads & cache hit ratio."""
+    """Token tab KPI 2: Prompt cache reads & Cache Hit Rate bar (0-100%, emerald when high)."""
     tok = snap.tokens
-    t = Text(no_wrap=True, overflow="ellipsis")
-    t.append(format_tokens_compact(tok.cache_read_tokens) + "\n", style="bold #34d399")
     denom = tok.input_tokens + tok.cache_read_tokens
-    hit_pct = int(round((tok.cache_read_tokens / denom) * 100)) if denom else 0
-    t.append(f"Cache hit: {hit_pct}%\n", style="bold #f8fafc")
-    t.append_text(token_bar(tok.cache_read_tokens, denom, width=min(16, max(8, inner_width - 2)), color="#34d399"))
-    t.append("\nPrefijo reutilizado", style="#94a3b8")
-    return t
+    ratio = (tok.cache_read_tokens / denom) if denom else 0.0
+    hit_pct = int(round(ratio * 100))
+    led = "#34d399" if hit_pct >= 70 else ("#fbbf24" if hit_pct >= 40 else "#f87171")
+    l1 = Text(no_wrap=True)
+    l1.append("● ", style=f"bold {led}")
+    l1.append(f"{format_tokens_compact(tok.cache_read_tokens)} tok", style="bold #f8fafc")
+    l1.append(" caché" if inner_width < 27 else " de caché", style="#94a3b8")
+
+    l2 = Text(no_wrap=True)
+    l2.append("Hit: " if inner_width < 27 else "Hit rate:  ", style="#94a3b8")
+    l2.append_text(semantic_bar(ratio, width=8, good_high=True))
+    l2.append(f" {hit_pct}%", style=f"bold {led}")
+
+    l3 = Text(f"Leído: {format_tokens_compact(denom)} tok" if inner_width < 27 else f"Total leído: {format_tokens_compact(denom)} tok", style="#cbd5e1", no_wrap=True)
+    l4 = Text("Ahorro input repetido", style="#64748b", no_wrap=True)
+    return _fit_kpi_lines([l1, l2, l3, l4], inner_width)
 
 
 def format_kpi_tok_output(snap: TelemetrySnapshot, inner_width: int = 28) -> Text:
-    """Token tab KPI 3: Generated output & thinking tokens."""
+    """Token tab KPI 3: Generated output, labeled Thinking % bar & top tool."""
     tok = snap.tokens
-    t = Text(no_wrap=True, overflow="ellipsis")
-    t.append(format_tokens_compact(tok.output_tokens) + "\n", style="bold #a78bfa")
-    if tok.thinking_tokens:
-        think_pct = int(round((tok.thinking_tokens / tok.output_tokens) * 100)) if tok.output_tokens else 0
-        t.append(f"Thinking: {format_tokens_compact(tok.thinking_tokens)} ({think_pct}%)\n", style="#cbd5e1")
-    else:
-        t.append("Thinking: n/d\n", style="#64748b")
-    ratio = (tok.input_tokens / tok.output_tokens) if tok.output_tokens else 0.0
-    t.append(f"Ratio in/out: {ratio:.1f}x\n", style="#94a3b8")
+    think_ratio = (tok.thinking_tokens / tok.output_tokens) if tok.output_tokens else 0.0
+    think_pct = int(round(think_ratio * 100))
+    l1 = Text(no_wrap=True)
+    l1.append("● ", style="bold #c46a6a")
+    l1.append(f"{format_tokens_compact(tok.output_tokens)} tok", style="bold #f8fafc")
+    l1.append(" out" if inner_width < 27 else " generados", style="#94a3b8")
+
+    l2 = Text(no_wrap=True)
+    l2.append("Think: " if inner_width < 29 else "Thinking: ", style="#94a3b8")
+    l2.append_text(semantic_bar(think_ratio, width=6 if inner_width < 29 else 8, fixed_color="#c46a6a"))
+    l2.append(f" {think_pct}% ({format_tokens_compact(tok.thinking_tokens)})", style="bold #c46a6a")
+
+    ratio_io = (tok.input_tokens / tok.output_tokens) if tok.output_tokens else 0.0
+    l3 = Text(f"In/Out: {ratio_io:.1f}x" if inner_width < 27 else f"Relación In/Out: {ratio_io:.1f}x", style="#cbd5e1", no_wrap=True)
+    lines = [l1, l2, l3]
     if tok.by_tool:
-        t.append(_clip(f"Top tool: {tok.by_tool[0].name}", inner_width), style="#8aa8cc")
+        lines.append(Text(f"Top: {tok.by_tool[0].name} ({tok.by_tool[0].calls})", style="#8aa8cc", no_wrap=True))
+    return _fit_kpi_lines(lines, inner_width)
+
+
+def format_rtk_gain_banner(rtk: RtkGainInfo) -> Text:
+    """Compact one-line banner for Tab 6 (Tokens): 'Ahorro RTK' or a discreet one-line hint when absent."""
+    t = Text(no_wrap=True, overflow="ellipsis")
+    t.append("Ahorro RTK: ", style="bold #d9b15f")
+    if not rtk.available:
+        t.append("rtk no instalado (opcional: comprime salidas CLI ruidosas en 60-90%)", style="#64748b")
+        return t
+    if rtk.saved_tokens > 0 or rtk.saved_pct > 0:
+        t.append(f"{format_tokens_compact(rtk.saved_tokens)} tokens ahorrados", style="bold #34d399")
+        if rtk.saved_pct > 0:
+            t.append(f" ({int(round(rtk.saved_pct))}%)", style="bold #8aa8cc")
+        if rtk.commands > 0:
+            t.append(f" · {rtk.commands} cmd(s)", style="#94a3b8")
+    else:
+        t.append("0 tokens ahorrados aún (rtk activo en PATH)", style="#94a3b8")
     return t
 
 
 def format_kpi_tok_context(snap: TelemetrySnapshot, inner_width: int = 28) -> Text:
-    """Token tab KPI 4: Latest context window, USD cost, and always-on harness size."""
+    """Token tab KPI 4: Clean key-value summary of Cost USD, latest Context Window, Harness & RTK."""
     tok = snap.tokens
-    t = Text(no_wrap=True, overflow="ellipsis")
-    t.append(f"Ctx: {format_tokens_compact(tok.context_window_tokens)}\n", style="bold #fbbf24")
-    always_on = sum(w.est_tokens for w in tok.harness_weights if w.cost_class == "always-on")
-    t.append(f"Harness fijo: ~{format_tokens_compact(always_on)}/turno\n", style="#cbd5e1")
+    l1 = Text(no_wrap=True)
+    l1.append("● ", style="bold #34d399")
     if tok.total_cost_usd > 0:
-        t.append(f"Costo Claude: ${tok.total_cost_usd:.2f}\n", style="bold #34d399")
+        prefix = "~$" if tok.cost_estimated else "$"
+        l1.append(f"{prefix}{tok.total_cost_usd:.2f}" if inner_width < 29 else f"Costo: {prefix}{tok.total_cost_usd:.2f} USD", style="bold #34d399")
     else:
-        t.append("Costo USD: n/d (Agy)\n", style="#64748b")
-    t.append(f"Sesiones medidas: {len(tok.by_session)}", style="#94a3b8")
-    return t
+        l1.append("Costo: n/d", style="#64748b")
+    l1.append(f" ({len(tok.by_session)} ses.)", style="#94a3b8")
+
+    l2 = Text(no_wrap=True)
+    l2.append("Ctx: " if inner_width < 27 else "Último Ctx: ", style="#94a3b8")
+    l2.append(f"{format_tokens_compact(tok.context_window_tokens)} tok", style="bold #fbbf24")
+
+    always_on = sum(w.est_tokens for w in tok.harness_weights if w.cost_class == "always-on")
+    l3 = Text(
+        f"Fijo: ~{format_tokens_compact(always_on)}/turno" if inner_width < 29 else f"Harness fijo: ~{format_tokens_compact(always_on)} tok/turno",
+        style="#cbd5e1",
+        no_wrap=True,
+    )
+    rtk = tok.rtk_gain
+    if rtk.available and (rtk.saved_tokens > 0 or rtk.saved_pct > 0):
+        l4 = Text(f"RTK: {format_tokens_compact(rtk.saved_tokens)} ({int(round(rtk.saved_pct))}%)", style="bold #34d399", no_wrap=True)
+    elif rtk.available:
+        l4 = Text("RTK: 0 tok (activo)", style="#8aa8cc", no_wrap=True)
+    else:
+        l4 = Text("RTK: no instalado", style="#64748b", no_wrap=True)
+    return _fit_kpi_lines([l1, l2, l3, l4], inner_width)
 
 
 def format_live_event(ev: LiveEvent) -> Text:
-    """Format one event row for the real-time feed."""
+    """Format one event row for the real-time feed in DASS brand hues."""
     level_styles = {
-        "success": ("✓", "#34d399"),
-        "warn": ("▲", "#fbbf24"),
-        "error": ("✖", "#f87171"),
-        "info": ("•", "#38bdf8"),
+        "success": ("✓", "#5ec49b"),
+        "warn": ("▲", "#d9b15f"),
+        "error": ("✖", "#c46a6a"),
+        "info": ("•", "#d9b15f"),
     }
     icon, color = level_styles.get(ev.level, ("•", "#94a3b8"))
     t = Text()
     t.append(f"{ev.timestamp} ", style="#64748b")
     t.append(f"{icon} ", style=f"bold {color}")
-    t.append(f"[{ev.source}] ", style="bold #a78bfa")
+    t.append(f"[{ev.source}] ", style="bold #8aa8cc")
     t.append(ev.message, style="#e2e8f0")
     return t
 
 
-def format_diff_lines(diff_text: str) -> Iterable[Text]:
-    """Colorize unified git diff lines for RichLog."""
-    for line in diff_text.splitlines():
-        if line.startswith("+++") or line.startswith("---"):
-            yield Text(line, style="bold #94a3b8")
-        elif line.startswith("@@"):
-            yield Text(line, style="bold #38bdf8")
-        elif line.startswith("+"):
-            yield Text(line, style="#34d399")
-        elif line.startswith("-"):
-            yield Text(line, style="#f87171")
-        elif line.startswith("diff --git") or line.startswith("index "):
-            yield Text(line, style="bold #a78bfa")
+_DIFF_HUNK_RE = re.compile(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@ ?(.*)$")
+_DIFF_COMBINED_HUNK_RE = re.compile(r"^(@{3,}) (.*?) \1 ?(.*)$")
+_COMMIT_PREFIX_RE = re.compile(r"^([a-zA-Z]+(?:\([^)]+\))?!?:)\s*(.*)$")
+_CTRL_CHARS_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
+_MAX_INLINE_DIFF_CHARS = 600
+_MAX_MD_DIFF_BYTES = 256 * 1024
+_MAX_SYNTAX_LINE_CHARS = 500
+
+# Explicit language overrides for modern software & AI extensions/filenames (Pygments handles ~600 more automatically)
+_EXT_LEXER_OVERRIDES: Dict[str, Tuple[str, str]] = {
+    ".py": ("python", "Python"),
+    ".pyi": ("python", "Python Stub"),
+    ".ts": ("typescript", "TypeScript"),
+    ".mts": ("typescript", "TypeScript"),
+    ".cts": ("typescript", "TypeScript"),
+    ".tsx": ("tsx", "TypeScript TSX"),
+    ".js": ("javascript", "JavaScript"),
+    ".mjs": ("javascript", "JavaScript"),
+    ".cjs": ("javascript", "JavaScript"),
+    ".jsx": ("jsx", "JavaScript JSX"),
+    ".md": ("markdown", "Markdown"),
+    ".mdx": ("markdown", "MDX"),
+    ".mdc": ("markdown", "Cursor Rule"),
+    ".ipynb": ("json", "Jupyter Notebook"),
+    ".jsonl": ("json", "JSONL"),
+    ".ndjson": ("json", "NDJSON"),
+    ".json": ("json", "JSON"),
+    ".jsonc": ("json", "JSONC"),
+    ".yaml": ("yaml", "YAML"),
+    ".yml": ("yaml", "YAML"),
+    ".toml": ("toml", "TOML"),
+    ".sql": ("sql", "SQL"),
+    ".rs": ("rust", "Rust"),
+    ".go": ("go", "Go"),
+    ".java": ("java", "Java"),
+    ".kt": ("kotlin", "Kotlin"),
+    ".kts": ("kotlin", "Kotlin Script"),
+    ".cs": ("csharp", "C#"),
+    ".cpp": ("cpp", "C++"),
+    ".cc": ("cpp", "C++"),
+    ".hpp": ("cpp", "C++ Header"),
+    ".c": ("c", "C"),
+    ".h": ("c", "C Header"),
+    ".rb": ("ruby", "Ruby"),
+    ".php": ("php", "PHP"),
+    ".swift": ("swift", "Swift"),
+    ".dart": ("dart", "Dart"),
+    ".ex": ("elixir", "Elixir"),
+    ".exs": ("elixir", "Elixir"),
+    ".zig": ("zig", "Zig"),
+    ".lua": ("lua", "Lua"),
+    ".r": ("r", "R"),
+    ".jl": ("julia", "Julia"),
+    ".cu": ("cuda", "CUDA"),
+    ".cuh": ("cuda", "CUDA Header"),
+    ".sol": ("solidity", "Solidity"),
+    ".sh": ("bash", "Shell"),
+    ".bash": ("bash", "Bash"),
+    ".zsh": ("bash", "Zsh"),
+    ".ps1": ("powershell", "PowerShell"),
+    ".psm1": ("powershell", "PowerShell"),
+    ".bat": ("bat", "Batch"),
+    ".cmd": ("bat", "Batch"),
+    ".html": ("html", "HTML"),
+    ".htm": ("html", "HTML"),
+    ".xml": ("xml", "XML"),
+    ".svg": ("xml", "SVG"),
+    ".css": ("css", "CSS"),
+    ".tcss": ("css", "Textual CSS"),
+    ".scss": ("scss", "SCSS"),
+    ".less": ("less", "LESS"),
+    ".vue": ("html", "Vue"),
+    ".svelte": ("html", "Svelte"),
+    ".astro": ("html", "Astro"),
+    ".tf": ("terraform", "Terraform"),
+    ".tfvars": ("terraform", "Terraform"),
+    ".hcl": ("terraform", "HCL"),
+    ".proto": ("protobuf", "Protobuf"),
+    ".graphql": ("graphql", "GraphQL"),
+    ".gql": ("graphql", "GraphQL"),
+    ".prisma": ("graphql", "Prisma"),
+    ".ini": ("ini", "INI"),
+    ".cfg": ("ini", "Config"),
+    ".conf": ("ini", "Config"),
+    ".env": ("ini", "Env"),
+    ".csv": ("text", "CSV"),
+    ".tsv": ("text", "TSV"),
+    ".txt": ("text", "Texto"),
+    ".rst": ("rst", "reST"),
+    ".tex": ("latex", "LaTeX"),
+    ".dockerfile": ("docker", "Dockerfile"),
+    ".nix": ("nix", "Nix"),
+}
+
+_NAME_LEXER_OVERRIDES: Dict[str, Tuple[str, str]] = {
+    "dockerfile": ("docker", "Dockerfile"),
+    "containerfile": ("docker", "Containerfile"),
+    "makefile": ("make", "Makefile"),
+    "gnumakefile": ("make", "Makefile"),
+    "cmakelists.txt": ("cmake", "CMake"),
+    "jenkinsfile": ("groovy", "Jenkinsfile"),
+    "vagrantfile": ("ruby", "Vagrantfile"),
+    "gemfile": ("ruby", "Gemfile"),
+    "procfile": ("ini", "Procfile"),
+    ".gitignore": ("ini", "Gitignore"),
+    ".dockerignore": ("ini", "Dockerignore"),
+    ".editorconfig": ("ini", "EditorConfig"),
+}
+
+_LEXER_CACHE: Dict[str, Tuple[Any, str]] = {}
+
+
+def _resolve_lexer(rel_path: str) -> Tuple[Any, str]:
+    """Return `(pygments_lexer_or_None, human_language_label)` with O(1) memoization."""
+    if not rel_path:
+        return None, ""
+    name = Path(rel_path).name
+    low_name = name.lower()
+    ext = Path(rel_path).suffix.lower()
+    cache_key = low_name if low_name in _NAME_LEXER_OVERRIDES or low_name.startswith((".env", "dockerfile")) else (ext or low_name)
+    if cache_key in _LEXER_CACHE:
+        return _LEXER_CACHE[cache_key]
+
+    alias: Optional[str] = None
+    label = ""
+    if low_name in _NAME_LEXER_OVERRIDES:
+        alias, label = _NAME_LEXER_OVERRIDES[low_name]
+    elif low_name.startswith("dockerfile.") or low_name.startswith("containerfile."):
+        alias, label = "docker", "Dockerfile"
+    elif low_name.startswith(".env."):
+        alias, label = "ini", "Env"
+    elif ext in _EXT_LEXER_OVERRIDES:
+        alias, label = _EXT_LEXER_OVERRIDES[ext]
+
+    lexer = None
+    try:
+        from pygments.lexers import get_lexer_by_name, get_lexer_for_filename
+        from pygments.util import ClassNotFound
+
+        if alias and alias != "text":
+            try:
+                lexer = get_lexer_by_name(alias, stripnl=False)
+            except ClassNotFound:
+                lexer = None
+        if lexer is None and alias != "text":
+            try:
+                lexer = get_lexer_for_filename(name, stripnl=False)
+                if not label:
+                    label = lexer.name
+            except ClassNotFound:
+                lexer = None
+    except ImportError:
+        lexer = None
+
+    result = (lexer, label)
+    if len(_LEXER_CACHE) > 256:
+        _LEXER_CACHE.clear()
+    _LEXER_CACHE[cache_key] = result
+    return result
+
+
+def detect_diff_language(rel_path: str) -> str:
+    """Return concise human language/format name for a file path."""
+    _, label = _resolve_lexer(rel_path)
+    return label
+
+
+def _token_fg_color(tok_type: Any, base_fg: str) -> str:
+    """Map Pygments token types to a crisp dark-mode palette readable over normal/add/del diff tints."""
+    name = str(tok_type)
+    if name.startswith("Token.Comment"):
+        return "#7c90aa"
+    if name.startswith("Token.Keyword") or name.startswith("Token.Operator.Word"):
+        return "#c4b5fd"
+    if name.startswith("Token.Literal.String"):
+        return "#fcd34d"
+    if name.startswith("Token.Literal.Number"):
+        return "#fdba74"
+    if name.startswith(("Token.Name.Function", "Token.Name.Class", "Token.Name.Decorator")):
+        return "#7dd3fc"
+    if name.startswith(("Token.Name.Tag", "Token.Name.Attribute", "Token.Name.Builtin")):
+        return "#93c5fd"
+    if name.startswith("Token.Generic.Heading") or name.startswith("Token.Generic.Subheading"):
+        return "#93c5fd"
+    if name.startswith("Token.Generic.Strong"):
+        return "#f8fafc"
+    if name.startswith("Token.Generic.Emph"):
+        return "#d8b4fe"
+    return base_fg
+
+
+def _syntax_body_text(clean_text: str, lexer: Any, base_fg: str, bg: str = "") -> Text:
+    """Build a styled `Text` for one diff body line with Pygments syntax colors + optional diff tint bg."""
+    bg_suffix = f" on {bg}" if bg else ""
+    t = Text(no_wrap=True)
+    if not clean_text:
+        return t
+    if lexer is None or len(clean_text) > _MAX_SYNTAX_LINE_CHARS:
+        t.append(clean_text, style=f"{base_fg}{bg_suffix}")
+        return t
+    try:
+        for tok_type, val in lexer.get_tokens(clean_text):
+            if not val:
+                continue
+            fg = _token_fg_color(tok_type, base_fg)
+            tok_name = str(tok_type)
+            bold = "bold " if tok_name.startswith(("Token.Generic.Heading", "Token.Generic.Strong")) else ""
+            t.append(val, style=f"{bold}{fg}{bg_suffix}")
+        # Trim trailing newline Pygments sometimes appends
+        if t.plain.endswith("\n") and not clean_text.endswith("\n"):
+            t = t[:len(clean_text)]
+        return t
+    except Exception:
+        t = Text(no_wrap=True)
+        t.append(clean_text, style=f"{base_fg}{bg_suffix}")
+        return t
+
+
+def _wrap_diff_body(body: Text, max_body_w: Optional[int]) -> List[Text]:
+    """Soft-wrap a styled `Text` line into segments <= `max_body_w` preserving every Rich span."""
+    if not max_body_w or max_body_w < 16 or len(body) <= max_body_w:
+        return [body]
+    chunks: List[Text] = []
+    plain = body.plain
+    pos = 0
+    total = len(plain)
+    while pos < total:
+        end = min(total, pos + max_body_w)
+        if end < total:
+            # Prefer wrapping on a word boundary in the second half of the line
+            space_at = plain.rfind(" ", pos + max(8, max_body_w // 2), end + 1)
+            if space_at > pos:
+                end = space_at + 1
+        chunks.append(body[pos:end])
+        pos = end
+    return chunks or [body]
+
+
+def _compose_gutter_rows(
+    kind: str,
+    old_no: Optional[int],
+    new_no: Optional[int],
+    body: Text,
+    gutter_w: int,
+    max_width: Optional[int] = None,
+) -> List[Text]:
+    """Combine a diff gutter with a syntax/inline-styled body, soft-wrapping long lines cleanly."""
+    o_str = f"{old_no:>{gutter_w}}" if old_no is not None else " " * gutter_w
+    n_str = f"{new_no:>{gutter_w}}" if new_no is not None else " " * gutter_w
+    gutter_len = (gutter_w * 2) + 6  # `old new │ ± `
+    body_limit = (max_width - gutter_len) if (max_width and max_width > gutter_len + 16) else None
+    segments = _wrap_diff_body(body, body_limit)
+
+    if kind == "-":
+        g_style = "#9f5a60 on #1b1016"
+        s_style = "bold #f87171 on #261319"
+        c_style = "#7f4348 on #1b1016"
+        sign = "− "
+    elif kind == "+":
+        g_style = "#4d8f73 on #0c1d18"
+        s_style = "bold #34d399 on #0f261f"
+        c_style = "#386b56 on #0c1d18"
+        sign = "+ "
+    else:
+        g_style = "#475569"
+        s_style = "#475569"
+        c_style = "#334155"
+        sign = "  "
+
+    rows: List[Text] = []
+    cont_pad = " " * (gutter_w * 2 + 1)
+    for idx, seg in enumerate(segments):
+        row = Text(no_wrap=True)
+        if idx == 0:
+            row.append(f"{o_str} {n_str} │ ", style=g_style)
+            row.append(sign, style=s_style)
         else:
-            yield Text(line, style="#cbd5e1")
+            row.append(f"{cont_pad} ↪ ", style=c_style)
+            row.append("  ", style=s_style)
+        row.append_text(seg)
+        rows.append(row)
+    return rows
+
+
+def _sanitize_diff_text(text: str) -> str:
+    """Expand tabs and neutralize raw CR/control bytes so diff rows align cleanly."""
+    clean = text.replace("\r", "").expandtabs(4)
+    return _CTRL_CHARS_RE.sub("·", clean)
+
+
+def diff_stats(diff_text: str) -> Tuple[int, int, int]:
+    """Return `(added, removed, hunks)` counts for unified, combined, or untracked diffs."""
+    added = 0
+    removed = 0
+    hunks = 0
+    in_combined = False
+    for line in diff_text.splitlines():
+        if _DIFF_COMBINED_HUNK_RE.match(line):
+            hunks += 1
+            in_combined = True
+        elif _DIFF_HUNK_RE.match(line):
+            hunks += 1
+            in_combined = False
+        elif line.startswith(("+++ ", "--- ", "=== ", "diff --git ", "index ")):
+            in_combined = False
+        elif in_combined:
+            prefix = line[:2]
+            if "+" in prefix and "-" not in prefix:
+                added += 1
+            elif "-" in prefix and "+" not in prefix:
+                removed += 1
+            elif "+" in prefix and "-" in prefix:
+                added += 1
+                removed += 1
+        elif line.startswith("+") and not line.startswith("+++"):
+            added += 1
+        elif line.startswith("-") and not line.startswith("---"):
+            removed += 1
+    return added, removed, hunks
+
+
+def classify_diff_kind(diff_text: str, status_code: str = "") -> str:
+    """Return a short human label describing the kind of change in `diff_text`."""
+    code = status_code.strip()
+    if "U" in code or code in ("AA", "DD") or any(_DIFF_COMBINED_HUNK_RE.match(ln) for ln in diff_text.splitlines()):
+        return "conflicto"
+    if "=== BINARIO ===" in diff_text or "Binary files " in diff_text or "GIT binary patch" in diff_text:
+        return "binario"
+    if "=== SYMLINK ===" in diff_text or "120000" in diff_text:
+        return "symlink"
+    if "=== SUBMÓDULO ===" in diff_text or "Subproject commit " in diff_text:
+        return "submódulo"
+    if "=== ARCHIVO NUEVO (vacío) ===" in diff_text:
+        return "nuevo vacío"
+    if "=== ARCHIVO NUEVO (untracked) ===" in diff_text:
+        return "nuevo"
+    if "rename from " in diff_text or "R" in code:
+        return "renombrado"
+    if "copy from " in diff_text or "C" in code:
+        return "copiado"
+    if "deleted file mode " in diff_text or code == "D":
+        return "eliminado"
+    if "old mode " in diff_text and "new mode " in diff_text:
+        return "permisos"
+    return ""
+
+
+def should_render_markdown_diff(rel_path: str, diff_text: str, project_root: Path) -> Optional[str]:
+    """Return markdown doc text ONLY when `markdown_diff` is safe and meaningful, else None."""
+    if not rel_path.lower().endswith(".md"):
+        return None
+    if "=== STAGED" in diff_text or "=== ARCHIVO NUEVO" in diff_text or "=== BINARIO" in diff_text:
+        return None
+    if "Binary files " in diff_text or "GIT binary patch" in diff_text:
+        return None
+    raw_lines = diff_text.splitlines()
+    if any(_DIFF_COMBINED_HUNK_RE.match(ln) for ln in raw_lines):
+        return None
+    valid_hunks = [m for ln in raw_lines if (m := _DIFF_HUNK_RE.match(ln)) is not None and int(m.group(2)) > 0]
+    if not valid_hunks:
+        return None
+    md_path = project_root / rel_path
+    try:
+        if not md_path.is_file() or md_path.is_symlink() or md_path.stat().st_size > _MAX_MD_DIFF_BYTES:
+            return None
+        return md_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+
+
+def _render_inline_diff_pair(
+    old_no: int,
+    old_text: str,
+    new_no: int,
+    new_text: str,
+    gutter_w: int,
+    lexer: Any = None,
+    max_width: Optional[int] = None,
+) -> Tuple[List[Text], List[Text]]:
+    """Render a paired deletion/addition with syntax colors, bounded intra-line highlights, and soft-wrap."""
+    old_clean = _sanitize_diff_text(old_text)
+    new_clean = _sanitize_diff_text(new_text)
+
+    old_body = _syntax_body_text(old_clean, lexer, base_fg="#fca5a5", bg="#261319")
+    new_body = _syntax_body_text(new_clean, lexer, base_fg="#a7f3d0", bg="#0f261f")
+
+    if (
+        len(old_clean) + len(new_clean) <= _MAX_INLINE_DIFF_CHARS
+        and (old_clean.strip() or new_clean.strip())
+    ):
+        sm = difflib.SequenceMatcher(None, old_clean, new_clean)
+        if sm.ratio() >= 0.35:
+            for tag, i1, i2, j1, j2 in sm.get_opcodes():
+                if tag == "replace":
+                    old_body.stylize("bold #fee2e2 on #5c1d24", i1, i2)
+                    new_body.stylize("bold #ecfdf5 on #14533c", j1, j2)
+                elif tag == "delete":
+                    old_body.stylize("bold #fee2e2 on #5c1d24", i1, i2)
+                elif tag == "insert":
+                    new_body.stylize("bold #ecfdf5 on #14533c", j1, j2)
+
+    return (
+        _compose_gutter_rows("-", old_no, None, old_body, gutter_w, max_width=max_width),
+        _compose_gutter_rows("+", None, new_no, new_body, gutter_w, max_width=max_width),
+    )
+
+
+def _render_single_diff_line(
+    kind: str,
+    old_no: Optional[int],
+    new_no: Optional[int],
+    body: str,
+    gutter_w: int,
+    lexer: Any = None,
+    max_width: Optional[int] = None,
+) -> List[Text]:
+    clean_body = _sanitize_diff_text(body)
+    if kind == "-":
+        styled = _syntax_body_text(clean_body, lexer, base_fg="#fca5a5", bg="#261319")
+    elif kind == "+":
+        styled = _syntax_body_text(clean_body, lexer, base_fg="#a7f3d0", bg="#0f261f")
+    else:
+        styled = _syntax_body_text(clean_body, lexer, base_fg="#cbd5e1", bg="")
+    return _compose_gutter_rows(kind, old_no, new_no, styled, gutter_w, max_width=max_width)
+
+
+def _render_diff_meta_line(line: str) -> Optional[Text]:
+    """Style special Git metadata/section lines (staged, rename, mode, binary, submodule, truncation)."""
+    if line.startswith("=== ") and line.endswith(" ==="):
+        label = line.strip("= ").strip()
+        color = "#f87171" if "BINARIO" in label else ("#34d399" if "NUEVO" in label else ("#fbbf24" if "UNSTAGED" in label else "#38bdf8"))
+        t = Text(no_wrap=True)
+        t.append(f"◆ {label}", style=f"bold {color} on #132036")
+        return t
+    if line.startswith(("rename from ", "rename to ", "copy from ", "copy to ", "similarity index ", "dissimilarity index ")):
+        return Text(f"  ⇄ {_sanitize_diff_text(line)}", style="bold #38bdf8")
+    if line.startswith(("old mode ", "new mode ", "new file mode ", "deleted file mode ")):
+        return Text(f"  · {_sanitize_diff_text(line)}", style="#fbbf24")
+    if line.startswith(("Binary files ", "GIT binary patch")):
+        return Text(f"  ⬡ {_sanitize_diff_text(line)}", style="bold #f87171")
+    if line.startswith("Subproject commit "):
+        return Text(f"  ◈ {_sanitize_diff_text(line)}", style="bold #a78bfa")
+    if line.startswith("... ("):
+        return Text(f"  {_sanitize_diff_text(line)}", style="italic #94a3b8")
+    return None
+
+
+def format_diff_lines(
+    diff_text: str,
+    rel_path: str = "",
+    max_width: Optional[int] = None,
+) -> Iterable[Text]:
+    """Render a resilient GitHub/Delta-style diff with syntax highlighting and gutter-aware soft-wrap."""
+    raw_lines = diff_text.splitlines()
+    if not raw_lines:
+        yield Text("(sin cambios para mostrar)", style="#64748b")
+        return
+
+    lexer, _ = _resolve_lexer(rel_path)
+
+    # 1. Untracked new text file preview -> render with green line-number gutter + syntax + soft-wrap
+    if raw_lines[0] == "=== ARCHIVO NUEVO (untracked) ===":
+        yield _render_diff_meta_line(raw_lines[0]) or Text(raw_lines[0], style="bold #34d399")
+        body_lines = raw_lines[1:]
+        gutter_w = max(3, len(str(max(1, len(body_lines)))))
+        line_no = 1
+        for ln in body_lines:
+            if ln.startswith("... ("):
+                yield Text(f"  {_sanitize_diff_text(ln)}", style="italic #94a3b8")
+            elif ln.startswith("+"):
+                for row in _render_single_diff_line("+", None, line_no, ln[1:], gutter_w, lexer=lexer, max_width=max_width):
+                    yield row
+                line_no += 1
+            else:
+                for row in _render_single_diff_line(" ", None, line_no, ln, gutter_w, lexer=lexer, max_width=max_width):
+                    yield row
+                line_no += 1
+        return
+
+    has_std_hunks = any(_DIFF_HUNK_RE.match(ln) for ln in raw_lines)
+    has_combined = any(_DIFF_COMBINED_HUNK_RE.match(ln) for ln in raw_lines)
+
+    if not has_std_hunks and not has_combined:
+        for line in raw_lines:
+            meta = _render_diff_meta_line(line)
+            if meta is not None:
+                yield meta
+            elif line.startswith(("diff --git", "index ", "--- ", "+++ ")):
+                continue
+            elif line.startswith("+"):
+                yield Text(_sanitize_diff_text(line), style="#a7f3d0 on #0f261f")
+            elif line.startswith("-"):
+                yield Text(_sanitize_diff_text(line), style="#fca5a5 on #261319")
+            else:
+                yield Text(_sanitize_diff_text(line), style="#cbd5e1")
+        return
+
+    # Compute gutter width from max line number present
+    max_line = 99
+    old_ln = 0
+    new_ln = 0
+    for line in raw_lines:
+        m = _DIFF_HUNK_RE.match(line)
+        if m:
+            old_ln, new_ln = int(m.group(1)), int(m.group(2))
+            max_line = max(max_line, old_ln, new_ln)
+        elif line.startswith("-") and not line.startswith("---"):
+            old_ln += 1
+            max_line = max(max_line, old_ln)
+        elif line.startswith("+") and not line.startswith("+++"):
+            new_ln += 1
+            max_line = max(max_line, new_ln)
+        elif line.startswith(" "):
+            old_ln += 1
+            new_ln += 1
+            max_line = max(max_line, old_ln, new_ln)
+    gutter_w = max(3, len(str(max_line)))
+
+    old_ln = 0
+    new_ln = 0
+    in_combined = False
+    del_buf: List[Tuple[int, str]] = []
+    add_buf: List[Tuple[int, str]] = []
+    first_hunk = True
+
+    def _flush_buffers() -> List[Text]:
+        out: List[Text] = []
+        if not del_buf and not add_buf:
+            return out
+        paired = min(len(del_buf), len(add_buf))
+        rendered_new: List[Text] = []
+        for idx in range(paired):
+            old_rows, new_rows = _render_inline_diff_pair(
+                del_buf[idx][0], del_buf[idx][1],
+                add_buf[idx][0], add_buf[idx][1],
+                gutter_w,
+                lexer=lexer,
+                max_width=max_width,
+            )
+            out.extend(old_rows)
+            rendered_new.extend(new_rows)
+        for o_no, o_txt in del_buf[paired:]:
+            out.extend(_render_single_diff_line("-", o_no, None, o_txt, gutter_w, lexer=lexer, max_width=max_width))
+        out.extend(rendered_new)
+        for n_no, n_txt in add_buf[paired:]:
+            out.extend(_render_single_diff_line("+", None, n_no, n_txt, gutter_w, lexer=lexer, max_width=max_width))
+        del_buf.clear()
+        add_buf.clear()
+        return out
+
+    for line in raw_lines:
+        meta = _render_diff_meta_line(line)
+        if meta is not None:
+            for item in _flush_buffers():
+                yield item
+            if line.startswith("=== ") and not first_hunk:
+                yield Text("")
+            yield meta
+            in_combined = False
+            continue
+        if line.startswith(("diff --git", "diff --cc", "index ", "--- ", "+++ ")):
+            continue
+        mc = _DIFF_COMBINED_HUNK_RE.match(line)
+        if mc:
+            for item in _flush_buffers():
+                yield item
+            if not first_hunk:
+                yield Text("")
+            first_hunk = False
+            in_combined = True
+            hdr = Text(no_wrap=True)
+            hdr.append("! CONFLICTO ", style="bold #0b1120 on #fbbf24")
+            hdr.append(f" {mc.group(2)}", style="bold #fbbf24 on #261b10")
+            if mc.group(3).strip():
+                hdr.append(f"  ·  {_sanitize_diff_text(mc.group(3).strip())}", style="#cbd5e1 on #261b10")
+            yield hdr
+            continue
+        m = _DIFF_HUNK_RE.match(line)
+        if m:
+            for item in _flush_buffers():
+                yield item
+            if not first_hunk:
+                yield Text("")
+            first_hunk = False
+            in_combined = False
+            old_ln, new_ln = int(m.group(1)), int(m.group(2))
+            ctx = _sanitize_diff_text(m.group(3).strip())
+            hdr = Text(no_wrap=True)
+            hdr.append(f"{'·' * gutter_w} {'·' * gutter_w} ╭─ ", style="#3b5270 on #142034")
+            hdr.append(f"Línea {new_ln}", style="bold #d9b15f on #142034")
+            if ctx:
+                hdr.append(f"  ·  {ctx}", style="#8aa8cc on #142034")
+            hdr.append(" ", style="on #142034")
+            yield hdr
+            continue
+        if in_combined:
+            prefix = line[:2]
+            body = _sanitize_diff_text(line[2:] if len(line) >= 2 else "")
+            if body.startswith(("<<<<<<<", "=======", ">>>>>>>")):
+                yield Text(f" {prefix} │ {body}", style="bold #fbbf24 on #261b10", no_wrap=True)
+            elif "+" in prefix and "-" not in prefix:
+                yield Text(f" {prefix} │ {body}", style="#a7f3d0 on #0f261f", no_wrap=True)
+            elif "-" in prefix and "+" not in prefix:
+                yield Text(f" {prefix} │ {body}", style="#fca5a5 on #261319", no_wrap=True)
+            elif "+" in prefix and "-" in prefix:
+                yield Text(f" {prefix} │ {body}", style="bold #fde68a on #261b10", no_wrap=True)
+            else:
+                yield Text(f" {prefix} │ {body}", style="#cbd5e1", no_wrap=True)
+            continue
+        if line.startswith("-"):
+            if add_buf:
+                for item in _flush_buffers():
+                    yield item
+            del_buf.append((old_ln, line[1:]))
+            old_ln += 1
+        elif line.startswith("+"):
+            add_buf.append((new_ln, line[1:]))
+            new_ln += 1
+        elif line.startswith(" "):
+            for item in _flush_buffers():
+                yield item
+            for row in _render_single_diff_line(" ", old_ln, new_ln, line[1:], gutter_w, lexer=lexer, max_width=max_width):
+                yield row
+            old_ln += 1
+            new_ln += 1
+        elif line.startswith("\\"):
+            for item in _flush_buffers():
+                yield item
+            yield Text(f"{' ' * (gutter_w * 2 + 2)}│ {line}", style="#64748b")
+
+    for item in _flush_buffers():
+        yield item
+
+
+def format_git_commit_line(commit_line: str) -> Text:
+    """Format `hash subject` cleanly without noisy wrapping."""
+    sha, _, msg = commit_line.partition(" ")
+    t = Text(no_wrap=True, overflow="ellipsis")
+    t.append(sha, style="bold #d9b15f")
+    t.append("  ", style="#475569")
+    m = _COMMIT_PREFIX_RE.match(msg)
+    if m:
+        t.append(m.group(1) + " ", style="#8aa8cc")
+        t.append(m.group(2), style="#cbd5e1")
+    else:
+        t.append(msg, style="#cbd5e1")
+    return t
 
 
 _OUTPUT_RULES = (
@@ -360,11 +1138,11 @@ def _mark_md_line(tag: str, text: str) -> str:
 
 
 def markdown_diff(diff_text: str, doc_text: str) -> str:
-    """Turn a unified diff of a .md file into renderable markdown.
+    """Turn a unified diff of a .md file into renderable markdown safely.
 
     Each hunk keeps its context; added lines get a bold `+`, removed lines are
-    struck through. A hunk that starts inside a table gets the table header
-    from the current file so it still renders as a table.
+    struck through, fenced code blocks stay intact, and out-of-bounds table
+    lookups are guarded against IndexError.
     """
     doc = doc_text.splitlines()
     hunks: list = []
@@ -376,8 +1154,31 @@ def markdown_diff(diff_text: str, doc_text: str) -> str:
             hunks[-1][1].append((raw[:1], raw[1:]))
     blocks = []
     for start, lines in hunks:
-        md = [_mark_md_line(tag, text) for tag, text in lines]
-        if lines and lines[0][1].lstrip().startswith("|"):
+        in_fence = False
+        # Detect if the hunk begins inside a fenced code block in `doc`
+        safe_before = max(0, min(start - 1, len(doc)))
+        for prev_ln in doc[:safe_before]:
+            if prev_ln.lstrip().startswith(("```", "~~~")):
+                in_fence = not in_fence
+
+        md: List[str] = []
+        opened_in_fence = in_fence
+        if opened_in_fence:
+            md.append("```")
+        for tag, text in lines:
+            stripped = text.lstrip()
+            if stripped.startswith(("```", "~~~")):
+                in_fence = not in_fence
+                md.append(text)
+            elif in_fence:
+                prefix = "+ " if tag == "+" else ("- " if tag == "-" else "  ")
+                md.append(prefix + text)
+            else:
+                md.append(_mark_md_line(tag, text))
+        if in_fence:
+            md.append("```")
+
+        if not opened_in_fence and lines and lines[0][1].lstrip().startswith("|") and doc and 1 <= start <= len(doc):
             top = start - 1  # 0-based index of the hunk's first new-side line
             while top > 0 and doc[top - 1].lstrip().startswith("|"):
                 top -= 1
@@ -402,16 +1203,17 @@ _SPARK_BLOCKS = "▁▂▃▄▅▆▇█"
 
 
 def sparkline_text(samples: Sequence[int], width: int = 24) -> Text:
-    """Render a compact Unicode sparkline of recent activity bursts."""
+    """Render a DASS-harmonized sparkline colored by burst height (sage -> ochre -> terracotta)."""
     t = Text(no_wrap=True)
     padded = ([0] * max(0, width - len(samples))) + list(samples[-width:])
     peak = max(padded) if padded else 0
     for val in padded:
         if peak <= 0 or val <= 0:
-            t.append("▁", style="#111a26")  # idle baseline, barely visible
+            t.append("▁", style="#1e2f48")
         else:
-            idx = min(len(_SPARK_BLOCKS) - 1, int(round((val / peak) * (len(_SPARK_BLOCKS) - 1))))
-            color = "#8aa8cc" if idx >= 5 else ("#537195" if idx >= 2 else "#2f4058")
+            ratio = val / peak
+            idx = min(len(_SPARK_BLOCKS) - 1, int(round(ratio * (len(_SPARK_BLOCKS) - 1))))
+            color = "#c46a6a" if ratio >= 0.8 else ("#d9b15f" if ratio >= 0.45 else "#5ec49b")
             t.append(_SPARK_BLOCKS[idx], style=color)
     return t
 
@@ -421,21 +1223,21 @@ def format_pulse_and_distribution(
     pulse_samples: Sequence[int],
     inner_width: int = 44,
 ) -> Text:
-    """Gonzo-inspired telemetry summary: one labelled row per signal, label column aligned."""
-    label_w = 10
+    """ServerHub/macmon telemetry widget harmonized with the four DASS brand bars."""
+    label_w = 11
     t = Text(no_wrap=True, overflow="ellipsis")
 
-    def label(name: str) -> None:
-        t.append(f"{name:<{label_w}}", style="bold #94a3b8")
-
-    label("Actividad")
     recent_burst = pulse_samples[-1] if pulse_samples else 0
-    if any(pulse_samples):
-        t.append_text(sparkline_text(pulse_samples, width=min(24, max(10, inner_width - label_w - 12))))
-        t.append(f"  {recent_burst} ev/tick", style="bold #d9b15f" if recent_burst else "#64748b")
-    else:
-        t.append("en reposo", style="#64748b")
-    t.append("\n")
+    t.append("● " if recent_burst else "○ ", style="bold #5ec49b" if recent_burst else "#64748b")
+    t.append("Actividad ", style="bold #cbd5e1")
+    t.append_text(sparkline_text(pulse_samples, width=min(24, max(10, inner_width - 22))))
+    t.append(f"  {recent_burst} ev/s\n", style="bold #d9b15f" if recent_burst else "#64748b")
+
+    # Table header + underline in DASS gold
+    name_w = max(9, min(15, inner_width - 21))
+    bar_w = max(8, min(14, inner_width - name_w - 11))
+    t.append(f"{'Métrica':<{name_w}} {'Uso':<{bar_w}} {'Total':>7}\n", style="bold #d9b15f")
+    t.append("─" * min(inner_width, name_w + bar_w + 9) + "\n", style="#1e2f48")
 
     # Tool distribution across detected sessions
     tool_counts: Counter = Counter()
@@ -447,46 +1249,39 @@ def format_pulse_and_distribution(
 
     top = tool_counts.most_common(3)
     if top:
-        max_c = top[0][1]
-        name_w = max(8, min(14, inner_width - label_w - 16))
-        for i, ((name, count), color) in enumerate(zip(top, _BRAND_LIGHT)):
-            label("Tools" if i == 0 else "")
-            bar_len = max(1, int(round((count / max_c) * 10)))
+        total_calls = max(1, sum(tool_counts.values()))
+        for idx, (name, count) in enumerate(top):
+            ratio = count / total_calls
+            bar_color = _BRAND_LIGHT[idx % len(_BRAND_LIGHT)]
             t.append(f"{_clip(name, name_w):<{name_w}} ", style="#e2e8f0")
-            t.append("━" * bar_len, style=f"bold {color}")
-            t.append("━" * (10 - bar_len), style="#1e293b")
-            t.append(f" {count:>3}\n", style=f"bold {color}")
+            t.append_text(semantic_bar(ratio, width=bar_w, fixed_color=bar_color))
+            t.append(f" {int(round(ratio * 100)):>3}% ({count})\n", style="bold #cbd5e1")
     else:
-        label("Tools")
-        t.append("sin actividad reciente\n", style="#64748b")
+        for placeholder in ("Lectura", "Terminal", "Edición"):
+            t.append(f"{placeholder:<{name_w}} ", style="#64748b")
+            t.append_text(semantic_bar(0.0, width=bar_w))
+            t.append("   0%\n", style="#475569")
 
-    # Open gotchas by severity; zero counts fade out
+    # Footer row (ServerHub style: Gotchas + Top Token Spend)
     sev_counts = Counter(g["severity"].lower() for g in snap.gotchas)
-    label("Gotchas")
-    for i, (key, name, color) in enumerate((
-        ("critical", "crit", "#c46a6a"), ("high", "high", "#d9b15f"), ("medium", "med", "#8aa8cc"),
-    )):
-        n = sev_counts.get(key, 0)
-        if i:
-            t.append("   ")
-        t.append(f"{n} {name}", style=f"bold {color}" if n else "#475569")
-    t.append("\n")
-
-    label("Gasto")
+    hi_n = sev_counts.get("critical", 0) + sev_counts.get("high", 0)
+    t.append("Gotchas: ", style="#94a3b8")
+    t.append(f"{hi_n} hi", style="bold #f87171" if hi_n else "#34d399")
+    t.append(f"/{len(snap.gotchas)}  ·  ", style="#64748b")
     if snap.tokens.by_category:
         top_cat = snap.tokens.by_category[0]
-        total_b = snap.tokens.input_tokens + snap.tokens.output_tokens
-        pct = int(round((top_cat.total_tokens / total_b) * 100)) if total_b else 0
-        t.append(_clip(top_cat.name, max(8, inner_width - label_w - 6)), style="#e2e8f0")
-        t.append(f"  {pct}%", style="bold #c46a6a")
+        total_b = max(1, snap.tokens.input_tokens + snap.tokens.output_tokens)
+        pct = int(round((top_cat.total_tokens / total_b) * 100))
+        t.append(f"Top: {_clip(top_cat.name, max(8, inner_width - label_w - 18))} {pct}%", style="bold #d9b15f")
     else:
-        t.append("sin datos de tokens", style="#64748b")
+        t.append("Tokens: 0", style="#64748b")
     return t
 
 
 AGENT_COLORS = {"claude-code": "#d9b15f", "antigravity": "#8aa8cc", "tui-runner": "#9aa59c"}
 _AGENT_BADGES = {"claude-code": "CC", "antigravity": "AG", "tui-runner": "TUI"}
 _STATUS_LOOK = {
+    "pending": ("!", "bold #fbbf24"),
     "running": ("▸", "bold #d9b15f"), "in_progress": ("▸", "bold #d9b15f"),
     "busy": ("▸", "bold #d9b15f"), "active": ("▸", "bold #d9b15f"),
     "recent": ("●", "#8aa8cc"), "idle": ("○", "#64748b"),
@@ -505,8 +1300,62 @@ def status_text(status: str) -> Text:
     return Text(f"{icon} {status}", style=style)
 
 
+def status_icon_text(status: str) -> Text:
+    """Compact single-glyph colored status indicator for narrow tables (e.g. Tasks)."""
+    icon, style = _STATUS_LOOK.get(status, ("·", "#94a3b8"))
+    return Text(icon, style=style)
+
+
 def compact_age(updated_at: float) -> str:
     return format_session_age(updated_at).replace("hace ", "")
+
+
+def format_duration_compact(seconds: float) -> str:
+    secs = max(0, int(round(seconds)))
+    if secs < 60:
+        return f"{secs}s"
+    if secs < 3600:
+        mins, rem = divmod(secs, 60)
+        return f"{mins}m{rem:02d}s" if rem else f"{mins}m"
+    hrs, rem = divmod(secs, 3600)
+    return f"{hrs}h{rem // 60:02d}m"
+
+
+def format_task_datetime(started_at: float, updated_at: float = 0.0) -> str:
+    """Format execution datetime `YYYY-MM-DD HH:MM:SS` plus duration or relative age (`CA-2`)."""
+    anchor = started_at if started_at > 0 else updated_at
+    if anchor <= 0:
+        return "-"
+    dt_str = dt.datetime.fromtimestamp(anchor).strftime("%Y-%m-%d %H:%M:%S")
+    if started_at > 0 and updated_at > started_at:
+        dur = format_duration_compact(updated_at - started_at)
+        return f"{dt_str} ({dur})"
+    age = compact_age(anchor)
+    return f"{dt_str} ({age})" if age != "-" else dt_str
+
+
+def format_task_time_compact(started_at: float, updated_at: float = 0.0) -> str:
+    """Compact time cell for the Tasks table (`HH:MM · dur` or `HH:MM` / age)."""
+    anchor = started_at if started_at > 0 else updated_at
+    if anchor <= 0:
+        return "-"
+    hhmm = dt.datetime.fromtimestamp(anchor).strftime("%H:%M")
+    if started_at > 0 and updated_at > started_at:
+        return f"{hhmm} · {format_duration_compact(updated_at - started_at)}"
+    age = compact_age(anchor)
+    return f"{hhmm} ({age})" if age != "-" else hhmm
+
+
+def format_task_log_header(task: AgentTaskInfo) -> str:
+    """Build the border title for the task log panel with start → end and duration (`CA-2`)."""
+    start_ts = task.started_at if task.started_at > 0 else task.updated_at
+    end_ts = task.updated_at if task.updated_at >= start_ts else start_ts
+    if start_ts <= 0:
+        return f"Log · {task.agent}:{task.id} ({task.status})"
+    start_s = dt.datetime.fromtimestamp(start_ts).strftime("%Y-%m-%d %H:%M:%S")
+    end_s = dt.datetime.fromtimestamp(end_ts).strftime("%H:%M:%S")
+    dur_s = format_duration_compact(task.duration_seconds)
+    return f"Log · {task.agent}:{task.id} ({task.status}) · {start_s} → {end_s} ({dur_s})"
 
 
 def format_activity_row(item) -> Text:
@@ -520,24 +1369,179 @@ def format_activity_row(item) -> Text:
     return row
 
 
-def format_session_detail_summary(sess: Optional[AgentSessionInfo]) -> Text:
+def format_session_detail_summary(
+    sess: Optional[AgentSessionInfo],
+    voice_enabled: bool = False,
+    compact: bool = False,
+) -> Text:
     t = Text()
     if sess is None:
-        t.append("Selecciona una sesión para inspeccionar su actividad.", style="#64748b")
+        t.append("Selecciona una sesión para inspeccionar su actividad o enviar un prompt.", style="#64748b")
         return t
     t.append_text(agent_badge(sess.tool))
-    t.append(f"  {sess.title}\n", style="bold #f8fafc")
+    t.append(f"  {sess.title}", style="bold #f8fafc")
+    if sess.voice_active or voice_enabled:
+        t.append("   [VOZ ACTIVA]", style="bold #34d399")
+    if compact:
+        t.append("   ", style="#475569")
+        t.append_text(status_text(sess.status))
+        t.append(f"   {sess.session_id[:8]}", style="#64748b")
+        if sess.workflows:
+            t.append(f" · wf:{len(sess.workflows)}", style="#8aa8cc")
+        if sess.subagents:
+            t.append(f" · sub:{len(sess.subagents)}", style="#c46a6a")
+        if sess.touched_files:
+            t.append(f" · arch:{len(sess.touched_files)}", style="#9aa59c")
+        if sess.status == "pending" or sess.pending_reason:
+            reason = sess.pending_reason or "Esperando acción del usuario"
+            t.append(f"\n! PENDING: {reason}", style="bold #fbbf24")
+        return t
+    t.append("\n")
     t.append_text(status_text(sess.status))
     t.append(f"   {sess.session_id[:8]}", style="#64748b")
     if sess.meta:
         t.append(f"   {sess.meta}", style="#8aa8cc")
+    if sess.status == "pending" or sess.pending_reason:
+        reason = sess.pending_reason or "Esperando aprobación o respuesta del usuario"
+        t.append("\n! PENDING   ", style="bold #fbbf24")
+        t.append(reason, style="bold #fde68a")
+    if sess.workflows:
+        t.append("\nWorkflows   ", style="bold #94a3b8")
+        t.append(" · ".join(sess.workflows[:6]), style="#38bdf8")
     if sess.subagents:
         t.append("\nSubagentes  ", style="bold #94a3b8")
-        t.append(", ".join(sess.subagents), style="#c46a6a")
+        t.append(", ".join(sess.subagents[:6]), style="#c46a6a")
+    if sess.touched_files:
+        t.append("\nArchivos    ", style="bold #94a3b8")
+        shown = ", ".join(sess.touched_files[:6])
+        if len(sess.touched_files) > 6:
+            shown += f" (+{len(sess.touched_files) - 6} más)"
+        t.append(shown, style="#9aa59c")
     if sess.recent_tools:
         t.append("\nTools       ", style="bold #94a3b8")
-        t.append(" · ".join(sess.recent_tools), style="#d9b15f")
+        t.append(" · ".join(sess.recent_tools[:10]), style="#d9b15f")
     return t
+
+
+def format_subagent_graph(
+    sess: Optional[AgentSessionInfo],
+    all_sessions: Sequence[AgentSessionInfo] = (),
+    all_tasks: Sequence[AgentTaskInfo] = (),
+) -> Text:
+    """Render a clean, structured topology tree of the coordinator session, its subagents, workflows, and message bus."""
+    out = Text(no_wrap=True, overflow="ellipsis")
+    if sess is None:
+        out.append("Selecciona una sesión en la tabla izquierda para visualizar su grafo de subagentes.", style="#64748b")
+        return out
+
+    # Collect subagent/workflow tasks belonging to this session
+    sess_sub_tasks: List[AgentTaskInfo] = [
+        tk
+        for tk in all_tasks
+        if tk.session_id == sess.session_id and tk.kind in ("subagent", "workflow")
+    ]
+    for tk in getattr(sess, "tasks", ()) or ():
+        if tk.kind in ("subagent", "workflow") and all(tk.id != x.id for x in sess_sub_tasks):
+            sess_sub_tasks.append(tk)
+
+    # Build unified subagent node list preserving order
+    nodes: List[Dict[str, Any]] = []
+    seen_names: set = set()
+
+    for tk in sess_sub_tasks:
+        raw_title = tk.title or tk.id
+        role_name = raw_title.split(":", 1)[1].strip() if ":" in raw_title else raw_title
+        key_l = role_name.lower()
+        if key_l in seen_names:
+            continue
+        seen_names.add(key_l)
+        seen_names.add(raw_title.lower())
+        detail = tk.tail_lines[-1] if tk.tail_lines else ""
+        nodes.append(
+            {
+                "name": role_name,
+                "agent_type": tk.agent_type or tk.kind or "subagent",
+                "status": tk.status,
+                "dt": format_task_time_compact(tk.started_at, tk.updated_at),
+                "detail": detail,
+                "kind": tk.kind,
+            }
+        )
+
+    for sub_name in sess.subagents:
+        clean_sub = sub_name.strip()
+        if not clean_sub or clean_sub.lower() in seen_names:
+            continue
+        seen_names.add(clean_sub.lower())
+        nodes.append(
+            {
+                "name": clean_sub,
+                "agent_type": "subagent",
+                "status": "active" if sess.status in ("running", "active") else "finished",
+                "dt": "",
+                "detail": "",
+                "kind": "subagent",
+            }
+        )
+
+    # Extract inter-agent interactions (invoke_subagent / send_message / recv_message / SendMessage / swarm)
+    interactions: List[Tuple[str, str, str]] = []
+    for act in sess.activities:
+        summ = act.summary.strip()
+        low = summ.lower()
+        if low.startswith("recv_message"):
+            interactions.append((act.timestamp[:8], "recv", summ))
+        elif low.startswith(("send_message", "sendmessage", "swarm:")):
+            interactions.append((act.timestamp[:8], "msg", summ))
+        elif low.startswith(("subagent:", "agent:", "task:", "run_workflow:", "workflow:")):
+            interactions.append((act.timestamp[:8], "spawn", summ))
+
+    # 1. Subagent & Workflow Topology (no redundant session title or tools list—those are in Sessions/Timeline)
+    if sess.workflows:
+        out.append("◈ PIPELINE\n", style="bold #8aa8cc")
+        for idx, wf in enumerate(sess.workflows[:3]):
+            br = "╰─► " if idx == len(sess.workflows[:3]) - 1 and not nodes else "├─► "
+            out.append(br, style="#2f4058")
+            out.append(_clip(wf, 25) + "\n", style="#cbd5e1")
+
+    if nodes:
+        out.append(f"● SUBAGENTES ({len(nodes)})\n", style="bold #c46a6a")
+        for idx, node in enumerate(nodes):
+            is_last = idx == len(nodes) - 1 and not interactions
+            branch = "╰─" if is_last else "├─"
+            pipe = "   " if is_last else "│  "
+            is_wf = node["kind"] == "workflow"
+            tag = "WF" if is_wf else "SUB"
+            tag_style = "bold #8aa8cc" if is_wf else "bold #c46a6a"
+
+            out.append(f"{branch}► ", style="bold #d9b15f")
+            out.append(f"[{tag}] ", style=tag_style)
+            out.append(f"{_clip(node['name'], 17)} ", style="bold #f8fafc")
+            out.append_text(status_text(node["status"]))
+            out.append("\n")
+
+            if node["detail"]:
+                out.append(pipe, style="#2f4058")
+                if node["status"] in ("finished", "completed", "done"):
+                    out.append(" ╰─◄ ", style="bold #34d399")
+                else:
+                    out.append(" ╰─► ", style="bold #fbbf24")
+                out.append(_clip(node["detail"], 26) + "\n", style="#94a3b8")
+    else:
+        out.append("○ Sin subagentes delegados\n", style="bold #94a3b8")
+        out.append("  Ejecución inline directa\n", style="#64748b")
+
+    # 2. Inter-Agent Message Bus (selected session only)
+    if interactions:
+        out.append("◆ MENSAJES\n", style="bold #8aa8cc")
+        for ts, ikind, summ in interactions[-4:]:
+            arrow = "◄─" if ikind == "recv" else "─►"
+            color = "#5ec49b" if ikind == "recv" else ("#8aa8cc" if ikind == "msg" else "#d9b15f")
+            out.append(f"  {ts[:5]} ", style="#64748b")
+            out.append(f"{arrow} ", style=f"bold {color}")
+            out.append(_clip(summ, 22) + "\n", style="#e2e8f0")
+
+    return out
 
 
 SEVERITY_COLORS = {"critical": "#c46a6a", "high": "#c46a6a", "medium": "#d9b15f", "low": "#9aa59c"}
@@ -555,6 +1559,56 @@ def severity_text(sev: str) -> Text:
 
 def level_text(level: str) -> Text:
     return Text(level.upper(), style=f"bold {LEVEL_COLORS.get(level.lower(), '#94a3b8')}")
+
+
+_LESSON_EVIDENCE_RE = re.compile(r"\s*\(evidencia:\s*(.*)\)\s*$", re.DOTALL | re.IGNORECASE)
+
+
+def parse_lesson_entry(raw: str) -> Tuple[str, str, str, str]:
+    """Parse a LEDGER.md lesson line into `(date, artifact, effect, evidence)`."""
+    text = raw.strip().lstrip("-• ").strip()
+    date_s = "-"
+    rest = text
+    if "·" in text:
+        head, tail = text.split("·", 1)
+        clean_head = head.replace("**", "").strip()
+        if re.match(r"^\d{4}-\d{2}-\d{2}$", clean_head):
+            date_s = clean_head
+            rest = tail.strip()
+
+    evidence_s = ""
+    m_ev = _LESSON_EVIDENCE_RE.search(rest)
+    if m_ev:
+        evidence_s = m_ev.group(1).strip()
+        rest = rest[: m_ev.start()].strip()
+
+    artifact_s = ""
+    effect_s = rest
+    for arrow in ("→", "->"):
+        if arrow in rest:
+            art, eff = rest.split(arrow, 1)
+            artifact_s = art.replace("`", "").strip()
+            effect_s = eff.strip()
+            break
+
+    return date_s, artifact_s, effect_s, evidence_s
+
+
+def format_lesson_detail(raw: str) -> Text:
+    """Render a LEDGER.md lesson cleanly with separate Fecha, Artefacto, Regla, and Evidencia."""
+    date_s, artifact_s, effect_s, evidence_s = parse_lesson_entry(raw)
+    t = Text()
+    t.append("Fecha       ", style="bold #94a3b8")
+    t.append(f"{date_s}\n", style="#8aa8cc")
+    if artifact_s:
+        t.append("Artefacto   ", style="bold #94a3b8")
+        t.append(f"{artifact_s}\n", style="bold #d9b15f")
+    t.append("\nRegla / Efecto\n", style="bold #34d399")
+    t.append(f"  {effect_s.replace('`', '')}\n", style="#f8fafc")
+    if evidence_s:
+        t.append("\nEvidencia\n", style="bold #8aa8cc")
+        t.append(f"  {evidence_s.replace('`', '')}\n", style="#cbd5e1")
+    return t
 
 
 def format_knowledge_zoom(rag, findings: Sequence, gotchas: Sequence) -> Text:
