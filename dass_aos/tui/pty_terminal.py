@@ -1539,6 +1539,12 @@ class AgentTerminalWidget(Static):
         self._handle_mouse_scroll(1, 3)
         event.stop()
 
+    def set_idle_preview(self, renderable: Optional[Any]) -> None:
+        """Set session-specific disconnected preview (CLI hint + workflow Blueprint) preserved across resizes."""
+        self._idle_preview = renderable
+        if self.pty_session is None and getattr(self, "is_mounted", True):
+            self.update(renderable if renderable is not None else "")
+
     def refresh_viewport(self, force: bool = False) -> None:
         if not self._is_active_screen():
             return
@@ -1546,6 +1552,10 @@ class AgentTerminalWidget(Static):
         if sess is None:
             self._last_render_sig = None
             self._update_scroll_subtitle(0)
+            idle_prev = getattr(self, "_idle_preview", None)
+            if idle_prev is not None:
+                self.update(idle_prev)
+                return
             hint = Text()
             hint.append("Terminal de Agente (estilo Herdr)\n\n", style="bold #d9b15f")
             hint.append(
@@ -1622,6 +1632,8 @@ class AgentTerminalWidget(Static):
         if self.pty_session is None or not self.pty_session.alive:
             if key in ("enter", "return") and hasattr(self.app, "action_attach_agent_pty"):
                 self.app.action_attach_agent_pty()
+            elif key == "g" and hasattr(self.app, "action_toggle_subagent_graph"):
+                self.app.action_toggle_subagent_graph()
             elif key == "z" and hasattr(self.app, "action_toggle_zoom"):
                 self.app.action_toggle_zoom()
             return

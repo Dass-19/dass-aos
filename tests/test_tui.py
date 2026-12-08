@@ -1552,6 +1552,228 @@ class TestTuiControllerAndAlerts(unittest.TestCase):
             (ide_convs / "sess-open.db-wal").write_bytes(b"wal")
             self.assertTrue(ctrl.is_agy_ide_session_open_in_ide("sess-open"))
 
+    @unittest.skipUnless(TEXTUAL_AVAILABLE, "optional `[tui]` dependency (textual) not installed")
+    def test_workflow_blueprint_cards_task_inspector_and_center_canvas_views(self):
+        from textual.widgets import RichLog
+
+        from dass_aos.telemetry import (
+            AgentSessionInfo,
+            AgentTaskInfo,
+            WorkflowAgentNode,
+            WorkflowPhaseInfo,
+        )
+        from dass_aos.tui.app import AosTuiApp
+        from dass_aos.tui.widgets import (
+            format_subagent_graph,
+            format_task_detail_lines,
+            format_task_row_cells,
+        )
+
+        wf_done = AgentTaskInfo(
+            id="wf_e160d334",
+            agent="claude-code",
+            status="finished",
+            title="Workflow: matriz-v2-roles-puntuales",
+            session_id="sess-wf-ui",
+            started_at=1795715793.0,
+            updated_at=1795717429.0,
+            kind="workflow",
+            summary="Rehace la matriz de perfiles (003 F4) con verificación",
+            total_tokens=1946512,
+            tool_calls=272,
+            model="claude-opus-5-5",
+            logs=["HU: 8/8 módulos; 25 codes partidos"],
+            phases=[
+                WorkflowPhaseInfo(
+                    index=1,
+                    title="HU",
+                    detail="un agente por módulo",
+                    status="done",
+                    agents=[
+                        WorkflowAgentNode(
+                            agent_id="a1",
+                            label="HU:CONT",
+                            phase_title="HU",
+                            phase_index=1,
+                            state="done",
+                            duration_seconds=220.0,
+                            tokens=142000,
+                            tool_calls=19,
+                            summary="CONT: 7 roles, 29 filas",
+                        ),
+                        WorkflowAgentNode(
+                            agent_id="a2",
+                            label="HU:FACT",
+                            phase_title="HU",
+                            phase_index=1,
+                            state="done",
+                            duration_seconds=195.0,
+                            tokens=130000,
+                            tool_calls=16,
+                            summary="FACT: 22 filas cambiadas",
+                        ),
+                    ],
+                ),
+                WorkflowPhaseInfo(
+                    index=2,
+                    title="Critico",
+                    detail="chequeo mecánico",
+                    status="done",
+                    agents=[
+                        WorkflowAgentNode(
+                            agent_id="a3",
+                            label="matriz:critico-v2",
+                            phase_title="Critico",
+                            phase_index=2,
+                            state="done",
+                            duration_seconds=85.0,
+                            tokens=98000,
+                            tool_calls=11,
+                            summary="Chequeo 0 errores",
+                        ),
+                    ],
+                ),
+            ],
+        )
+        wf_done.subagents = [ag for ph in wf_done.phases for ag in ph.agents]
+
+        wf_err = AgentTaskInfo(
+            id="wf_bb34cabe",
+            agent="claude-code",
+            status="failed",
+            title="Workflow: matriz-v2-aplicar-respuestas",
+            session_id="sess-wf-ui",
+            started_at=1795723049.0,
+            updated_at=1795723110.0,
+            kind="workflow",
+            summary="Aplica 117 respuestas del usuario",
+            total_tokens=107950,
+            tool_calls=6,
+            error="You've hit your 5-hour limit · resets 5:40pm",
+            phases=[
+                WorkflowPhaseInfo(
+                    index=1,
+                    title="Aplicar",
+                    status="failed",
+                    agents=[
+                        WorkflowAgentNode(
+                            agent_id="ae1",
+                            label="aplicar",
+                            phase_title="Aplicar",
+                            state="error",
+                            summary="You've hit your 5-hour limit",
+                        )
+                    ],
+                )
+            ],
+        )
+        wf_err.subagents = [ag for ph in wf_err.phases for ag in ph.agents]
+
+        sess = AgentSessionInfo(
+            tool="claude-code",
+            session_id="sess-wf-ui",
+            title="Orden de fases 004 y 003",
+            status="idle",
+            workflows=["Workflow: matriz-v2-roles-puntuales", "Workflow: matriz-v2-aplicar-respuestas", "Skill: artifact-capabilities"],
+            tasks=[wf_err, wf_done],
+        )
+
+        # 1) Compact sidebar graph: shows workflow names, phase bars, agent counts, errors, and NO `[WF] workflow` or `✓ finishe`
+        compact_plain = format_subagent_graph(sess, [sess], [wf_err, wf_done], expanded=False, width=32).plain
+        self.assertIn("WORKFLOWS (2)", compact_plain)
+        self.assertIn("matriz-v2-roles", compact_plain)
+        self.assertIn("2/2", compact_plain)
+        self.assertIn("5-hour limit", compact_plain)
+        self.assertNotIn("finishe\n", compact_plain)
+        self.assertNotIn("[WF] workflow", compact_plain)
+
+        # 2) Expanded Blueprint graph: shows pipeline ribbon, phases, parallel agents, tokens, tools, and logs
+        blueprint_plain = format_subagent_graph(sess, [sess], [wf_err, wf_done], expanded=True, width=92).plain
+        self.assertIn("HU:CONT", blueprint_plain)
+        self.assertIn("HU:FACT", blueprint_plain)
+        self.assertIn("matriz:critico-v2", blueprint_plain)
+        self.assertIn("1.95M", blueprint_plain)
+        self.assertIn("272 tools", blueprint_plain)
+        self.assertIn("25 codes partidos", blueprint_plain)
+
+        # 3) Task row cells & structured Task Inspector lines
+        title_cell, status_cell, time_cell = format_task_row_cells(wf_done)
+        self.assertIn("◈", title_cell.plain)
+        self.assertNotIn("Workflow:", title_cell.plain)
+        self.assertIn("matriz-v2-roles", title_cell.plain)
+        self.assertEqual(status_cell.plain, "✓")
+        self.assertNotIn("(", time_cell.plain)
+
+        detail_plain = "\n".join(ln.plain for ln in format_task_detail_lines(wf_done, width=70))
+        self.assertIn("matriz-v2-roles-puntuales", detail_plain)
+        self.assertIn("HU:CONT", detail_plain)
+        self.assertIn("CONT: 7 roles, 29 filas", detail_plain)
+
+        # 4) Interactive TUI center canvas switches cleanly on `g` and `log` while preserving PTY height in `terminal`
+        tmp_dir = Path(tempfile.mkdtemp())
+        try:
+            proj = tmp_dir / "repo"
+            proj.mkdir()
+            init_project(proj, project_name="wf-ui-demo", tools=["claude-code"])
+
+            async def _run_ui():
+                app = AosTuiApp(
+                    proj,
+                    interval=60.0,
+                    claude_home=tmp_dir / "cc",
+                    antigravity_home=tmp_dir / "ag",
+                )
+                async with app.run_test(size=(136, 40)) as pilot:
+                    await pilot.pause(0.45)
+                    for _ in range(30):
+                        if app.snapshot is not None and not app._refreshing:
+                            break
+                        await pilot.pause(0.1)
+                    app._paused = True
+                    app._apply_snapshot(app.snapshot)
+                    app.snapshot.sessions = [sess]
+                    app.snapshot.tasks = [wf_err, wf_done]
+                    app._dirty_tabs.add("tab-agents")
+                    await pilot.press("3")
+                    await pilot.pause(0.2)
+
+                    # Disconnected terminal preview already embeds workflow blueprint
+                    from dass_aos.tui.pty_terminal import AgentTerminalWidget
+                    term = app.query_one("#agent-terminal-pane", AgentTerminalWidget)
+                    self.assertTrue(term.display)
+                    self.assertGreaterEqual(term.size.height, 12)
+
+                    # Pressing `g` reveals `#agent-center-canvas` with full Blueprint
+                    await pilot.press("g")
+                    await pilot.pause(0.15)
+                    canvas = app.query_one("#agent-center-canvas", RichLog)
+                    self.assertTrue(canvas.display)
+                    canvas_text = "\n".join(ln.text for ln in canvas.lines)
+                    self.assertIn("HU:CONT", canvas_text)
+
+                    # Switching back to `terminal` restores terminal widget AND preserves the idle workflow Blueprint across refresh_viewport
+                    await pilot.press("g")
+                    await pilot.pause(0.1)
+                    self.assertTrue(term.display)
+                    self.assertFalse(canvas.display)
+                    self.assertIsNotNone(getattr(term, "_idle_preview", None))
+                    self.assertIn("HU:CONT", term._idle_preview.plain)
+
+                    # Focusing `#agents-graph-log` and pressing `z` opens ZoomScreen on Workflows & Subagentes (never launches PTY)
+                    graph_log = app.query_one("#agents-graph-log", RichLog)
+                    graph_log.focus()
+                    await pilot.pause(0.05)
+                    await pilot.press("z")
+                    await pilot.pause(0.15)
+                    self.assertEqual(app.screen.__class__.__name__, "ZoomScreen")
+                    self.assertIsNone(app.screen._pty_session)
+                    await pilot.press("escape")
+                    await pilot.pause(0.1)
+
+            asyncio.run(_run_ui())
+        finally:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+
 
 if __name__ == "__main__":
     unittest.main()

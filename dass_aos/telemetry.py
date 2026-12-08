@@ -123,6 +123,35 @@ class GitSnapshot:
 
 
 @dataclass
+class WorkflowAgentNode:
+    """Single agent execution node inside a multi-phase workflow or swarm."""
+
+    agent_id: str
+    label: str
+    phase_title: str = ""
+    phase_index: int = 0
+    state: str = "running"  # done | running | queued | error
+    model: str = ""
+    started_at: float = 0.0
+    duration_seconds: float = 0.0
+    tokens: int = 0
+    tool_calls: int = 0
+    last_tool: str = ""
+    summary: str = ""
+
+
+@dataclass
+class WorkflowPhaseInfo:
+    """Ordered stage inside a Claude Code or Antigravity workflow."""
+
+    index: int
+    title: str
+    detail: str = ""
+    status: str = "pending"  # done | running | failed | partial | pending
+    agents: List[WorkflowAgentNode] = field(default_factory=list)
+
+
+@dataclass
 class AgentTaskInfo:
     """Background task, subagent, workflow, or scheduled job tracked by an AI tool."""
 
@@ -135,8 +164,17 @@ class AgentTaskInfo:
     started_at: float = 0.0
     updated_at: float = 0.0
     tail_lines: List[str] = field(default_factory=list)
-    kind: str = "task"  # task | subagent | workflow | cron
+    kind: str = "task"  # task | subagent | workflow | cron | output
     agent_type: str = ""
+    summary: str = ""
+    phases: List[WorkflowPhaseInfo] = field(default_factory=list)
+    subagents: List[WorkflowAgentNode] = field(default_factory=list)
+    total_tokens: int = 0
+    tool_calls: int = 0
+    model: str = ""
+    error: str = ""
+    logs: List[str] = field(default_factory=list)
+    task_ref: str = ""
 
     def __post_init__(self) -> None:
         if self.started_at <= 0.0 and self.updated_at > 0.0:
@@ -183,6 +221,7 @@ class AgentSessionInfo:
     voice_active: bool = False
     last_assistant_text: str = ""
     summary_title: str = ""
+    permission_mode: str = ""
 
 
 @dataclass
@@ -297,12 +336,22 @@ def _now_hms(ts: Optional[float] = None) -> str:
     return dt.datetime.fromtimestamp(stamp).strftime("%H:%M:%S")
 
 
+_RESOLVED_ROOT_CACHE: Dict[str, Tuple[str, str]] = {}
+_CLAUDE_TASKS_CACHE: Dict[str, Tuple[Tuple[Any, ...], List[AgentTaskInfo]]] = {}
+_IDLE_TASK_CACHE_AGE_SECONDS = 120.0
+
+
 def _normalize_path_str(value: str) -> str:
-    try:
-        resolved = str(Path(value).resolve())
-    except OSError:
-        resolved = value
-    return os.path.normcase(resolved.replace("\\", "/").rstrip("/"))
+    raw = str(value or "").strip()
+    if not raw:
+        return ""
+    norm = os.path.normpath(raw)
+    if not os.path.isabs(norm):
+        try:
+            norm = os.path.abspath(norm)
+        except OSError:
+            pass
+    return os.path.normcase(norm).replace("\\", "/").rstrip("/")
 
 
 _VOICE_TOGGLE_RE = re.compile(r"Turned (on|off) voice mode", re.IGNORECASE)
@@ -875,17 +924,37 @@ def _find_claude_project_dir(project_root: Path, claude_home: Path) -> Optional[
     return None
 
 
+def _project_root_prefixes(project_root: Path) -> Tuple[str, str]:
+    key = str(project_root)
+    cached = _RESOLVED_ROOT_CACHE.get(key)
+    if cached is not None:
+        return cached
+    raw_norm = os.path.normcase(os.path.normpath(key)).rstrip("\\/")
+    try:
+        res_norm = os.path.normcase(os.path.normpath(str(project_root.resolve()))).rstrip("\\/")
+    except OSError:
+        res_norm = raw_norm
+    pair = (raw_norm, res_norm)
+    _RESOLVED_ROOT_CACHE[key] = pair
+    return pair
+
+
 def _relativize_project_path(raw_path: str, project_root: Path) -> str:
     text = str(raw_path or "").strip()
     if not text:
         return ""
-    try:
-        resolved = Path(text).resolve()
-        root_res = project_root.resolve()
-        rel = resolved.relative_to(root_res)
-        return str(rel).replace("\\", "/")
-    except (OSError, ValueError):
-        return text.replace("\\", "/")
+    norm_text = os.path.normpath(text)
+    norm_case = os.path.normcase(norm_text)
+    raw_root, res_root = _project_root_prefixes(project_root)
+    for root_pref in (res_root, raw_root):
+        if not root_pref:
+            continue
+        if norm_case == root_pref:
+            return "."
+        pref_sep = root_pref + os.sep
+        if norm_case.startswith(pref_sep):
+            return norm_text[len(pref_sep):].replace("\\", "/")
+    return text.replace("\\", "/")
 
 
 def _extract_first_question(questions_obj: Any) -> str:
@@ -893,6 +962,141 @@ def _extract_first_question(questions_obj: Any) -> str:
         for q in questions_obj:
             if isinstance(q, dict) and q.get("question"):
                 return str(q["question"]).strip()
+    return ""
+
+
+_WF_META_FIELD_RE = re.compile(r"""\b(name|description)\s*:\s*(['"`])((?:\\.|(?!\2).)*)\2""", re.DOTALL)
+_WF_PHASES_BLOCK_RE = re.compile(r"\bphases\s*:\s*\[(.*?)\]", re.DOTALL)
+_WF_PHASE_OBJ_RE = re.compile(r"\{([^{}]+)\}", re.DOTALL)
+_WF_PHASE_KV_RE = re.compile(r"""\b(title|detail)\s*:\s*(['"`])((?:\\.|(?!\2).)*)\2""", re.DOTALL)
+_WF_TASK_ID_RE = re.compile(r"Task ID:\s*([A-Za-z0-9_-]+)")
+_TRUNC_JSON_SUMMARY_RE = re.compile(r'"(?:summary|verdict|message|error)"\s*:\s*"((?:\\.|[^"\\])*)')
+_TRUNC_JSON_KV_RE = re.compile(r'"([A-Za-z0-9_]+)"\s*:\s*(?:"((?:\\.|[^"\\])*)"?|(-?\d+(?:\.\d+)?|true|false))')
+_PY_PHASE_RE = re.compile(r"""\bphase\(\s*(['"])((?:\\.|(?!\1).)*)\1""")
+
+
+def _unescape_js_str(val: str) -> str:
+    return (
+        val.replace("\\n", " ")
+        .replace("\\r", " ")
+        .replace("\\t", " ")
+        .replace('\\"', '"')
+        .replace("\\'", "'")
+        .strip()
+    )
+
+
+def _parse_claude_workflow_script_meta(script_src: str) -> Tuple[str, str, List[Tuple[str, str]]]:
+    """Extract `(name, description, [(phase_title, phase_detail), ...])` from `export const meta = {...}`."""
+    if not script_src:
+        return "", "", []
+    head = script_src[:4096]
+    name = ""
+    desc = ""
+    for m in _WF_META_FIELD_RE.finditer(head):
+        key, _, raw_val = m.groups()
+        if key == "name" and not name:
+            name = _unescape_js_str(raw_val)
+        elif key == "description" and not desc:
+            desc = _unescape_js_str(raw_val)
+    phases: List[Tuple[str, str]] = []
+    m_ph = _WF_PHASES_BLOCK_RE.search(head)
+    if m_ph:
+        for m_obj in _WF_PHASE_OBJ_RE.finditer(m_ph.group(1)):
+            ptitle = ""
+            pdetail = ""
+            for mkv in _WF_PHASE_KV_RE.finditer(m_obj.group(1)):
+                k, _, v = mkv.groups()
+                if k == "title":
+                    ptitle = _unescape_js_str(v)
+                elif k == "detail":
+                    pdetail = _unescape_js_str(v)
+            if ptitle:
+                phases.append((ptitle, pdetail))
+    return name, desc, phases
+
+
+def _clean_preview_text(raw: Any, limit: int = 160) -> str:
+    """Turn raw `resultPreview` / structured agent result (including mid-JSON truncated strings) into clean text."""
+    if raw is None:
+        return ""
+    obj = raw
+    if isinstance(raw, str):
+        txt = raw.strip()
+        if not txt:
+            return ""
+        if txt.startswith("{"):
+            try:
+                obj = json.loads(txt)
+            except ValueError:
+                m_sum = _TRUNC_JSON_SUMMARY_RE.search(txt)
+                if m_sum:
+                    txt = _unescape_js_str(m_sum.group(1))
+                else:
+                    kvs: List[str] = []
+                    for mkv in _TRUNC_JSON_KV_RE.finditer(txt):
+                        k_name, s_val, p_val = mkv.groups()
+                        val_clean = _unescape_js_str(s_val) if s_val is not None else p_val
+                        if val_clean != "":
+                            kvs.append(f"{k_name}: {val_clean[:48]}")
+                        if len(kvs) >= 3:
+                            break
+                    txt = " · ".join(kvs) if kvs else txt.strip("{} ")
+                obj = txt
+    if isinstance(obj, dict):
+        for key in ("summary", "verdict", "message", "error", "status"):
+            if obj.get(key) and isinstance(obj[key], str):
+                obj = obj[key]
+                break
+        else:
+            compact_parts = []
+            for k, v in list(obj.items())[:4]:
+                if isinstance(v, (str, int, float, bool)):
+                    compact_parts.append(f"{k}: {v}")
+                elif isinstance(v, list):
+                    compact_parts.append(f"{k}: {len(v)}")
+            obj = " · ".join(compact_parts)
+    line_parts = [ln.strip().lstrip("-•* ").strip() for ln in str(obj).splitlines() if ln.strip()]
+    clean = " · ".join(line_parts[:2])
+    if len(clean) > limit:
+        return clean[: max(1, limit - 1)] + "…"
+    return clean
+
+
+_CLAUDE_AUTO_PERMISSION_MODES = frozenset({"auto", "bypasspermissions", "dontask"})
+_CLAUDE_READONLY_TOOLS = frozenset({
+    "Read", "Grep", "Glob", "LS", "WebFetch", "WebSearch",
+    "TodoRead", "ToolSearch", "ListMcpResourcesTool", "ReadMcpResourceTool",
+})
+_CLAUDE_ACCEPT_EDITS_TOOLS = frozenset({"Edit", "Write", "NotebookEdit"})
+
+
+def _read_claude_default_permission_mode(project_root: Path, claude_home: Path) -> str:
+    """Return `permissions.defaultMode` from Claude project/user settings if configured."""
+    for cfg in (
+        project_root / ".claude" / "settings.local.json",
+        project_root / ".claude" / "settings.json",
+        claude_home / "settings.json",
+    ):
+        def _load(p: Path = cfg) -> str:
+            try:
+                if not p.is_file():
+                    return ""
+                data = json.loads(p.read_text(encoding="utf-8", errors="replace"))
+            except (OSError, ValueError):
+                return ""
+            if not isinstance(data, dict):
+                return ""
+            perms = data.get("permissions")
+            if isinstance(perms, dict):
+                val = str(perms.get("defaultMode") or "").strip()
+                if val:
+                    return val
+            return ""
+
+        mode = _cached_by_stat("claude_perm_mode", cfg, _load)
+        if mode:
+            return mode
     return ""
 
 
@@ -910,9 +1114,11 @@ def _parse_claude_jsonl(
         inline_tasks: List[AgentTaskInfo] = []
         activities: List[AgentActivityItem] = []
         meta_parts: List[str] = []
-        pending_tools: Dict[str, Tuple[str, str]] = {}
+        pending_tools: Dict[str, Tuple[str, str, bool]] = {}
+        workflow_by_tuid: Dict[str, AgentTaskInfo] = {}
         voice_active = False
         last_assistant_text = ""
+        permission_mode = ""
 
         try:
             fallback_ts = jsonl_path.stat().st_mtime
@@ -930,6 +1136,10 @@ def _parse_claude_jsonl(
                 continue
             if not isinstance(obj, dict):
                 continue
+
+            pm_val = obj.get("permissionMode")
+            if isinstance(pm_val, str) and pm_val.strip():
+                permission_mode = pm_val.strip()
 
             ev_type = obj.get("type", "")
             raw_ts = obj.get("timestamp")
@@ -980,6 +1190,11 @@ def _parse_claude_jsonl(
                         if btype == "tool_result":
                             tuid = str(block.get("tool_use_id") or "")
                             pending_tools.pop(tuid, None)
+                            if tuid in workflow_by_tuid:
+                                tr_txt = str(block.get("content") or "")
+                                m_tid = _WF_TASK_ID_RE.search(tr_txt)
+                                if m_tid:
+                                    workflow_by_tuid[tuid].task_ref = m_tid.group(1)
                         elif btype == "text":
                             txt = str(block.get("text") or "")
                             voice_active = _voice_state_from_text(txt, voice_active)
@@ -1028,29 +1243,43 @@ def _parse_claude_jsonl(
                                             tail_lines=[f"[{tname}] {desc}"],
                                             kind="subagent",
                                             agent_type=str(inp.get("subagent_type") or "agent"),
+                                            task_ref=tuid,
                                         )
                                     )
                             elif tname == "Workflow":
                                 spath = str(inp.get("scriptPath") or inp.get("workflow") or "").strip()
-                                wname = Path(spath).name if spath else "workflow"
+                                script_src = str(inp.get("script") or "").strip()
+                                m_name, m_desc, m_phases = _parse_claude_workflow_script_meta(script_src)
+                                wname = m_name or (Path(spath).name if spath else "workflow")
                                 wlabel = f"Workflow: {wname}"
                                 if wlabel not in workflows:
                                     workflows.append(wlabel)
-                                detail = wname
-                                inline_tasks.append(
-                                    AgentTaskInfo(
-                                        id=tuid,
-                                        agent="claude-code",
-                                        status="finished",
-                                        title=wlabel,
-                                        session_id=sid,
-                                        log_path=jsonl_path,
-                                        started_at=ev_ts,
-                                        updated_at=ev_ts,
-                                        tail_lines=[f"Workflow {spath}"],
-                                        kind="workflow",
-                                    )
+                                detail = f"{wname} ({len(m_phases)} fases)" if m_phases else wname
+                                wf_phases = [
+                                    WorkflowPhaseInfo(index=i + 1, title=pt, detail=pd)
+                                    for i, (pt, pd) in enumerate(m_phases)
+                                ]
+                                wf_tail = [wlabel]
+                                if m_desc:
+                                    wf_tail.append(m_desc)
+                                for ph in wf_phases:
+                                    wf_tail.append(f"  · Fase {ph.index}: {ph.title}" + (f" — {ph.detail}" if ph.detail else ""))
+                                wf_task = AgentTaskInfo(
+                                    id=tuid,
+                                    agent="claude-code",
+                                    status="finished",
+                                    title=wlabel,
+                                    session_id=sid,
+                                    log_path=jsonl_path,
+                                    started_at=ev_ts,
+                                    updated_at=ev_ts,
+                                    tail_lines=wf_tail,
+                                    kind="workflow",
+                                    summary=m_desc,
+                                    phases=wf_phases,
                                 )
+                                workflow_by_tuid[tuid] = wf_task
+                                inline_tasks.append(wf_task)
                             elif tname == "Skill":
                                 sk_name = str(inp.get("skill") or "").strip()
                                 if sk_name:
@@ -1114,13 +1343,18 @@ def _parse_claude_jsonl(
                             # Track pending reason until tool_result arrives
                             if tname == "AskUserQuestion":
                                 q_txt = _extract_first_question(inp.get("questions"))
-                                pending_tools[tuid] = (tname, f"Pregunta: {q_txt}" if q_txt else "Pregunta al usuario")
+                                pending_tools[tuid] = (
+                                    tname,
+                                    f"Pregunta: {q_txt}" if q_txt else "Pregunta al usuario",
+                                    True,
+                                )
                             elif tname == "ExitPlanMode":
-                                pending_tools[tuid] = (tname, "Aprobación de plan (ExitPlanMode)")
+                                pending_tools[tuid] = (tname, "Aprobación de plan (ExitPlanMode)", True)
                             elif stop_reason == "tool_use":
                                 pending_tools[tuid] = (
                                     tname,
                                     f"Permiso/ejecución pendiente: {tname}" + (f" ({detail})" if detail else ""),
+                                    False,
                                 )
 
                         summary = f"{tname}: {detail}" if detail else tname
@@ -1131,9 +1365,12 @@ def _parse_claude_jsonl(
             if tk.id not in pending_tools and tk.kind in ("task", "subagent"):
                 tk.status = "finished"
 
+        pending_entries = list(pending_tools.values())
+        pending_tool_name = ""
         pending_reason = ""
-        if pending_tools:
-            _, pending_reason = list(pending_tools.values())[-1]
+        pending_is_explicit = False
+        if pending_entries:
+            pending_tool_name, pending_reason, pending_is_explicit = pending_entries[-1]
 
         return {
             "title": title,
@@ -1145,6 +1382,10 @@ def _parse_claude_jsonl(
             "activities": activities[-20:],
             "meta": " · ".join(meta_parts),
             "pending_reason": pending_reason,
+            "pending_tool_name": pending_tool_name,
+            "pending_is_explicit": pending_is_explicit,
+            "pending_entries": pending_entries,
+            "permission_mode": permission_mode,
             "voice_active": voice_active,
             "last_assistant_text": last_assistant_text,
         }
@@ -1171,6 +1412,8 @@ def _parse_claude_subagent_pair(meta_path: Optional[Path], jsonl_path: Optional[
         agent_type = str(meta.get("agentType") or "subagent").strip()
         desc = str(meta.get("description") or stem).strip()
         finished = bool(meta.get("finished"))
+        tool_use_id = str(meta.get("toolUseId") or "").strip()
+        model_name = str(meta.get("model") or meta.get("pickedEffortModel") or "").strip()
 
         try:
             st = anchor.stat()
@@ -1180,6 +1423,8 @@ def _parse_claude_subagent_pair(meta_path: Optional[Path], jsonl_path: Optional[
             started_at = updated_at = time.time()
 
         tail_lines: List[str] = [f"[{agent_type}] {desc}"]
+        tool_call_count = 0
+        last_summary = ""
         if jsonl_path and jsonl_path.is_file():
             try:
                 jst = jsonl_path.stat()
@@ -1195,8 +1440,8 @@ def _parse_claude_subagent_pair(meta_path: Optional[Path], jsonl_path: Optional[
                         started_at = _parse_timestamp(fobj.get("timestamp"), fallback=started_at)
                 except ValueError:
                     pass
-            raw_tail = _read_tail_lines(jsonl_path, max_bytes=32_768, max_lines=30)
-            for rln in raw_tail[-12:]:
+            raw_tail = _read_tail_lines(jsonl_path, max_bytes=49_152, max_lines=50)
+            for rln in raw_tail:
                 try:
                     robj = json.loads(rln)
                 except ValueError:
@@ -1211,9 +1456,21 @@ def _parse_claude_subagent_pair(meta_path: Optional[Path], jsonl_path: Optional[
                     for blk in content:
                         if isinstance(blk, dict):
                             if blk.get("type") == "tool_use":
-                                tail_lines.append(f"▸ {blk.get('name', 'tool')}")
+                                tool_call_count += 1
+                                t_nm = str(blk.get("name") or "tool")
+                                t_in = blk.get("input") if isinstance(blk.get("input"), dict) else {}
+                                t_arg = ""
+                                for k in ("file_path", "pattern", "command", "path"):
+                                    if t_in.get(k):
+                                        val = str(t_in[k]).strip()
+                                        t_arg = Path(val).name if k in ("file_path", "path") else val[:42]
+                                        break
+                                tail_lines.append(f"▸ {t_nm}" + (f"  {t_arg}" if t_arg else ""))
                             elif blk.get("type") == "text" and blk.get("text"):
-                                tail_lines.append(str(blk["text"]).strip()[:120])
+                                clean_t = _clean_preview_text(str(blk["text"]), limit=140)
+                                if clean_t:
+                                    last_summary = clean_t
+                                    tail_lines.append(clean_t)
 
         status = "finished" if finished else "running"
         return AgentTaskInfo(
@@ -1228,6 +1485,10 @@ def _parse_claude_subagent_pair(meta_path: Optional[Path], jsonl_path: Optional[
             tail_lines=tail_lines[-_MAX_TASK_TAIL_LINES:],
             kind="subagent",
             agent_type=agent_type,
+            summary=last_summary or desc,
+            tool_calls=tool_call_count,
+            model=model_name,
+            task_ref=tool_use_id,
         )
 
     key = f"claude_subagent:{meta_path}:{jsonl_path}"
@@ -1249,59 +1510,423 @@ def _parse_claude_subagent_pair(meta_path: Optional[Path], jsonl_path: Optional[
     return val
 
 
+def _safe_int(val: Any, default: int = 0) -> int:
+    if isinstance(val, bool):
+        return default
+    try:
+        return int(val) if val is not None else default
+    except (ValueError, TypeError):
+        return default
+
+
+def _safe_float(val: Any, default: float = 0.0) -> float:
+    if isinstance(val, bool):
+        return default
+    try:
+        return float(val) if val is not None else default
+    except (ValueError, TypeError):
+        return default
+
+
+def _parse_claude_workflow_run(
+    wf_json_path: Path,
+    sub_wf_dir: Optional[Path],
+    session_id: str,
+) -> Optional[AgentTaskInfo]:
+    """Parse `<session>/workflows/wf_*.json` + live `<session>/subagents/workflows/<runId>/`."""
+
+    def _build() -> Optional[AgentTaskInfo]:
+        try:
+            st = wf_json_path.stat()
+            data = json.loads(wf_json_path.read_text(encoding="utf-8", errors="replace"))
+        except (OSError, ValueError):
+            return None
+        if not isinstance(data, dict):
+            return None
+
+        run_id = str(data.get("runId") or wf_json_path.stem).strip()
+        task_id = str(data.get("taskId") or "").strip()
+        script_src = str(data.get("script") or "")
+        meta_name, meta_desc, meta_phases = _parse_claude_workflow_script_meta(script_src)
+        spath = str(data.get("scriptPath") or "").strip()
+        wf_name = str(data.get("workflowName") or meta_name or (Path(spath).name if spath else run_id)).strip()
+        summary = str(data.get("summary") or meta_desc or "").strip()
+        raw_status = str(data.get("status") or "").strip().lower()
+        model = str(data.get("defaultModel") or "").strip()
+        total_tokens = _safe_int(data.get("totalTokens"), 0)
+        tool_calls = _safe_int(data.get("totalToolCalls"), 0)
+        top_error = str(data.get("error") or "").strip()
+        raw_logs = data.get("logs")
+        logs = [str(x).strip() for x in raw_logs if str(x).strip()] if isinstance(raw_logs, list) else []
+
+        started_at = _parse_timestamp(
+            data.get("startTime") or data.get("timestamp"),
+            fallback=min(st.st_ctime, st.st_mtime),
+        )
+        duration_ms = _safe_float(data.get("durationMs"), 0.0)
+        updated_at = (started_at + duration_ms / 1000.0) if duration_ms > 0 else max(started_at, st.st_mtime)
+
+        phase_map: Dict[str, WorkflowPhaseInfo] = {}
+        phases: List[WorkflowPhaseInfo] = []
+
+        def _ensure_phase(title: str, detail: str = "", idx_hint: int = 0) -> WorkflowPhaseInfo:
+            clean_t = title.strip() or f"Fase {len(phases) + 1}"
+            key_l = clean_t.lower()
+            existing = phase_map.get(key_l)
+            if existing is not None:
+                if detail and not existing.detail:
+                    existing.detail = detail
+                return existing
+            ph = WorkflowPhaseInfo(
+                index=idx_hint if idx_hint > 0 else (len(phases) + 1),
+                title=clean_t,
+                detail=detail.strip(),
+            )
+            phase_map[key_l] = ph
+            phases.append(ph)
+            return ph
+
+        raw_phases = data.get("phases")
+        if isinstance(raw_phases, list) and raw_phases:
+            for idx, rp in enumerate(raw_phases, start=1):
+                if isinstance(rp, dict) and rp.get("title"):
+                    _ensure_phase(str(rp["title"]), str(rp.get("detail") or ""), idx)
+        elif meta_phases:
+            for idx, (pt, pd) in enumerate(meta_phases, start=1):
+                _ensure_phase(pt, pd, idx)
+
+        agents_by_id: Dict[str, WorkflowAgentNode] = {}
+        agents_ordered: List[WorkflowAgentNode] = []
+
+        raw_progress = data.get("workflowProgress")
+        for prog in raw_progress if isinstance(raw_progress, list) else []:
+            if not isinstance(prog, dict):
+                continue
+            ptype = prog.get("type")
+            if ptype == "workflow_phase" and prog.get("title"):
+                _ensure_phase(str(prog["title"]), "", _safe_int(prog.get("index"), 0))
+            elif ptype == "workflow_agent":
+                aid = str(prog.get("agentId") or f"ag-{len(agents_ordered) + 1}").strip()
+                lbl = str(prog.get("label") or aid[:10]).strip()
+                ph_title = str(prog.get("phaseTitle") or "").strip()
+                ph_idx = _safe_int(prog.get("phaseIndex"), 0)
+                a_state = str(prog.get("state") or "done").strip().lower()
+                a_start = _parse_timestamp(prog.get("startedAt") or prog.get("queuedAt"), fallback=started_at)
+                a_dur = _safe_float(prog.get("durationMs"), 0.0) / 1000.0
+                if a_dur <= 0.0 and prog.get("lastProgressAt") and a_start > 0:
+                    a_dur = max(0.0, _parse_timestamp(prog.get("lastProgressAt"), fallback=a_start) - a_start)
+                err_txt = str(prog.get("error") or "").strip()
+                prev_txt = err_txt or _clean_preview_text(prog.get("resultPreview") or prog.get("lastToolSummary") or "")
+                node = WorkflowAgentNode(
+                    agent_id=aid,
+                    label=lbl,
+                    phase_title=ph_title,
+                    phase_index=ph_idx,
+                    state=a_state,
+                    model=str(prog.get("model") or model).strip(),
+                    started_at=a_start,
+                    duration_seconds=a_dur,
+                    tokens=_safe_int(prog.get("tokens"), 0),
+                    tool_calls=_safe_int(prog.get("toolCalls"), 0),
+                    last_tool=str(prog.get("lastToolName") or "").strip(),
+                    summary=prev_txt,
+                )
+                agents_by_id[aid] = node
+                agents_ordered.append(node)
+                if ph_title:
+                    _ensure_phase(ph_title, "", ph_idx).agents.append(node)
+                elif phases:
+                    phases[-1].agents.append(node)
+
+        # Merge live journal & subagent transcripts when workflow is still running (or lacks workflowProgress)
+        is_inflight = raw_status in ("", "running", "in_progress")
+        try:
+            has_sub_wf_dir = bool(sub_wf_dir is not None and sub_wf_dir.is_dir())
+        except OSError:
+            has_sub_wf_dir = False
+        if has_sub_wf_dir and sub_wf_dir is not None and (is_inflight or not agents_ordered):
+            jpath = sub_wf_dir / "journal.jsonl"
+            try:
+                has_jpath = jpath.is_file()
+            except OSError:
+                has_jpath = False
+            if has_jpath:
+                try:
+                    updated_at = max(updated_at, jpath.stat().st_mtime)
+                except OSError:
+                    pass
+                for jln in _read_tail_lines(jpath, max_bytes=131_072, max_lines=300):
+                    try:
+                        jobj = json.loads(jln)
+                    except ValueError:
+                        continue
+                    if not isinstance(jobj, dict):
+                        continue
+                    jtype = str(jobj.get("type") or "")
+                    aid = str(jobj.get("agentId") or "").strip()
+                    if not aid:
+                        continue
+                    if jtype == "started":
+                        lbl = str(jobj.get("label") or aid[:10]).strip()
+                        ph_t = str(jobj.get("phase") or "").strip()
+                        node = agents_by_id.get(aid)
+                        if node is None:
+                            node = WorkflowAgentNode(
+                                agent_id=aid,
+                                label=lbl,
+                                phase_title=ph_t,
+                                state="running",
+                                model=model,
+                            )
+                            agents_by_id[aid] = node
+                            agents_ordered.append(node)
+                            if ph_t:
+                                _ensure_phase(ph_t).agents.append(node)
+                            elif phases:
+                                phases[0].agents.append(node)
+                    elif jtype == "result" and aid in agents_by_id:
+                        agents_by_id[aid].state = "done"
+                        agents_by_id[aid].summary = _clean_preview_text(jobj.get("result"))
+                    elif jtype in ("error", "failed") and aid in agents_by_id:
+                        agents_by_id[aid].state = "error"
+                        agents_by_id[aid].summary = _clean_preview_text(jobj.get("error") or "error")
+
+            # Enrich running agents from their live `agent-<id>.meta.json` + `.jsonl`
+            for aid, node in list(agents_by_id.items()):
+                meta_f = sub_wf_dir / f"agent-{aid}.meta.json"
+                jsonl_f = sub_wf_dir / f"agent-{aid}.jsonl"
+                if meta_f.is_file() and not node.model:
+                    try:
+                        mdata = json.loads(meta_f.read_text(encoding="utf-8", errors="replace"))
+                        if isinstance(mdata, dict):
+                            node.model = str(mdata.get("model") or mdata.get("pickedEffortModel") or "").strip()
+                    except (OSError, ValueError):
+                        pass
+                if jsonl_f.is_file():
+                    try:
+                        fst = jsonl_f.stat()
+                        if node.started_at <= 0.0:
+                            node.started_at = min(fst.st_ctime, fst.st_mtime)
+                        updated_at = max(updated_at, fst.st_mtime)
+                        if node.duration_seconds <= 0.0:
+                            node.duration_seconds = max(0.0, fst.st_mtime - node.started_at)
+                    except OSError:
+                        pass
+                    t_calls = 0
+                    last_t = ""
+                    for rln in _read_tail_lines(jsonl_f, max_bytes=24_576, max_lines=30):
+                        try:
+                            robj = json.loads(rln)
+                        except ValueError:
+                            continue
+                        if not isinstance(robj, dict):
+                            continue
+                        msg = robj.get("message") if isinstance(robj.get("message"), dict) else {}
+                        for blk in (msg.get("content") or []) if isinstance(msg.get("content"), list) else []:
+                            if isinstance(blk, dict) and blk.get("type") == "tool_use":
+                                t_calls += 1
+                                last_t = str(blk.get("name") or "")
+                    if t_calls and not node.tool_calls:
+                        node.tool_calls = t_calls
+                        tool_calls += t_calls
+                    if last_t and not node.last_tool:
+                        node.last_tool = last_t
+
+        # Determine overall workflow status accurately (including quota/agent errors masked under `completed`)
+        err_agents = [a for a in agents_ordered if a.state in ("error", "failed")]
+        done_agents = [a for a in agents_ordered if a.state in ("done", "completed", "finished")]
+        if raw_status in ("failed", "error"):
+            wf_status = "failed"
+        elif is_inflight:
+            wf_status = "running"
+        elif err_agents and not done_agents:
+            wf_status = "failed"
+            if not top_error:
+                raw_e = err_agents[0].summary or (logs[0] if logs else "Todos los agentes del workflow fallaron")
+                top_error = re.sub(r"^\[[^\]]+\]\s*failed:\s*", "", raw_e, flags=re.IGNORECASE).strip()
+        elif err_agents and done_agents:
+            wf_status = "partial"
+            if not top_error:
+                top_error = err_agents[0].summary
+        else:
+            wf_status = "finished"
+
+        # Compute per-phase status
+        marked_fail = False
+        for ph in phases:
+            if ph.agents:
+                states = {a.state for a in ph.agents}
+                if states & {"running", "queued"} and wf_status == "running":
+                    ph.status = "running"
+                elif all(s in ("done", "completed", "finished") for s in states):
+                    ph.status = "done"
+                elif all(s in ("error", "failed") for s in states):
+                    ph.status = "failed"
+                elif states & {"error", "failed"}:
+                    ph.status = "partial"
+                else:
+                    ph.status = "done" if wf_status == "finished" else "pending"
+            else:
+                if wf_status == "finished":
+                    ph.status = "done"
+                elif wf_status == "failed" and not marked_fail:
+                    ph.status = "failed"
+                    marked_fail = True
+                else:
+                    ph.status = "pending"
+
+        # Structured human-readable tail_lines for Log pane / CLI consumers
+        tail: List[str] = [f"◈ Workflow: {wf_name} ({wf_status})"]
+        if summary:
+            tail.append(summary)
+        if top_error:
+            tail.append(f"✗ Error: {top_error.splitlines()[0]}")
+        for ph in phases:
+            tail.append(f"◆ Fase {ph.index} · {ph.title} [{ph.status}]" + (f" — {ph.detail}" if ph.detail else ""))
+            for ag in ph.agents:
+                ag_line = f"  {'✓' if ag.state == 'done' else ('✗' if ag.state == 'error' else '▸')} {ag.label}"
+                if ag.last_tool and ag.state == "running":
+                    ag_line += f" ({ag.last_tool})"
+                if ag.summary:
+                    ag_line += f": {ag.summary}"
+                tail.append(ag_line)
+        for lg in logs:
+            tail.append(f"• {lg}")
+
+        return AgentTaskInfo(
+            id=run_id,
+            agent="claude-code",
+            status=wf_status,
+            title=f"Workflow: {wf_name}",
+            session_id=session_id,
+            log_path=wf_json_path,
+            started_at=started_at,
+            updated_at=max(started_at, updated_at),
+            tail_lines=tail[-_MAX_TASK_TAIL_LINES:],
+            kind="workflow",
+            agent_type="workflow",
+            summary=summary,
+            phases=phases,
+            subagents=agents_ordered,
+            total_tokens=total_tokens,
+            tool_calls=tool_calls,
+            model=model,
+            error=top_error.splitlines()[0] if top_error else "",
+            logs=logs,
+            task_ref=task_id,
+        )
+
+    file_sigs: List[Tuple[str, int, int]] = []
+    sig_size = 0
+    candidates: List[Path] = [wf_json_path]
+    try:
+        if sub_wf_dir is not None and sub_wf_dir.is_dir():
+            j_cand = sub_wf_dir / "journal.jsonl"
+            if j_cand.is_file():
+                candidates.append(j_cand)
+            candidates.extend(sorted(sub_wf_dir.glob("agent-*")))
+    except OSError:
+        pass
+    for p in candidates:
+        try:
+            pst = p.stat()
+            file_sigs.append((p.name, pst.st_mtime_ns, pst.st_size))
+            sig_size += pst.st_size
+        except OSError:
+            pass
+    sig_hash = hash(tuple(file_sigs))
+    key = f"claude_wf_run:{wf_json_path}"
+    entry = _STAT_CACHE.get(key)
+    if entry is not None and entry[0] == sig_hash and entry[1] == sig_size:
+        return entry[2]
+    val = _build()
+    _STAT_CACHE[key] = (sig_hash, sig_size, val)
+    return val
+
+
 def _collect_claude_tasks(
     session_id: str,
     claude_home: Path,
     proj_dir: Optional[Path] = None,
     inline_tasks: Sequence[AgentTaskInfo] = (),
 ) -> List[AgentTaskInfo]:
-    tasks: List[AgentTaskInfo] = list(inline_tasks)
+    disk_workflows: List[AgentTaskInfo] = []
+    disk_subagents: List[AgentTaskInfo] = []
+    disk_tasks: List[AgentTaskInfo] = []
+    output_tasks: List[AgentTaskInfo] = []
+
     tasks_dir = claude_home / "tasks" / session_id
     try:
         task_files = sorted(tasks_dir.glob("*.json")) if tasks_dir.is_dir() else []
     except OSError:
         task_files = []
-    if task_files:
-        for path in task_files:
-            try:
-                st = path.stat()
-                data = json.loads(path.read_text(encoding="utf-8", errors="replace"))
-            except (OSError, ValueError):
-                continue
-            if not isinstance(data, dict):
-                continue
-            tid = str(data.get("id") or path.stem)
-            subject = str(data.get("subject") or data.get("activeForm") or tid)
-            status = str(data.get("status") or "pending")
-            started_at = _parse_timestamp(
-                data.get("createdAt") or data.get("startedAt"),
-                fallback=min(st.st_ctime, st.st_mtime),
+    for path in task_files:
+        try:
+            st = path.stat()
+            data = json.loads(path.read_text(encoding="utf-8", errors="replace"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        tid = str(data.get("id") or path.stem)
+        subject = str(data.get("subject") or data.get("activeForm") or tid)
+        status = str(data.get("status") or "pending")
+        started_at = _parse_timestamp(
+            data.get("createdAt") or data.get("startedAt"),
+            fallback=min(st.st_ctime, st.st_mtime),
+        )
+        updated_at = _parse_timestamp(data.get("updatedAt"), fallback=st.st_mtime)
+        disk_tasks.append(
+            AgentTaskInfo(
+                id=tid,
+                agent="claude-code",
+                status=status,
+                title=subject,
+                session_id=session_id,
+                log_path=path,
+                started_at=started_at,
+                updated_at=max(started_at, updated_at),
+                tail_lines=[f"[{status}] {subject}"],
+                kind="task",
             )
-            updated_at = _parse_timestamp(data.get("updatedAt"), fallback=st.st_mtime)
-            tasks.append(
-                AgentTaskInfo(
-                    id=tid,
-                    agent="claude-code",
-                    status=status,
-                    title=subject,
-                    session_id=session_id,
-                    log_path=path,
-                    started_at=started_at,
-                    updated_at=max(started_at, updated_at),
-                    tail_lines=[f"[{status}] {subject}"],
-                    kind="task",
-                )
-            )
+        )
 
     if proj_dir is not None:
         sess_dir = proj_dir / session_id
+        wf_dir = sess_dir / "workflows"
         sub_dir = sess_dir / "subagents"
-        if sub_dir.is_dir():
-            stems = sorted({
-                p.name.replace(".meta.json", "").replace(".jsonl", "")
-                for p in sub_dir.iterdir()
-                if p.name.endswith(".meta.json") or p.name.endswith(".jsonl")
-            })
+        sub_wf_root = sub_dir / "workflows"
+
+        try:
+            has_wf_dir = wf_dir.is_dir()
+            has_sub_wf_root = sub_wf_root.is_dir()
+        except OSError:
+            has_wf_dir = False
+            has_sub_wf_root = False
+        if has_wf_dir:
+            try:
+                wf_files = sorted(wf_dir.glob("wf_*.json"))
+            except OSError:
+                wf_files = []
+            for wf_path in wf_files:
+                run_sub_dir = sub_wf_root / wf_path.stem if has_sub_wf_root else None
+                wf_info = _parse_claude_workflow_run(wf_path, run_sub_dir, session_id)
+                if wf_info is not None:
+                    disk_workflows.append(wf_info)
+
+        try:
+            has_sub_dir = sub_dir.is_dir()
+        except OSError:
+            has_sub_dir = False
+        if has_sub_dir:
+            try:
+                stems = sorted({
+                    p.name.replace(".meta.json", "").replace(".jsonl", "")
+                    for p in sub_dir.iterdir()
+                    if p.is_file() and (p.name.endswith(".meta.json") or p.name.endswith(".jsonl"))
+                })
+            except OSError:
+                stems = []
             for stem in stems:
                 meta_p = sub_dir / f"{stem}.meta.json"
                 jsonl_p = sub_dir / f"{stem}.jsonl"
@@ -1311,11 +1936,24 @@ def _collect_claude_tasks(
                     session_id,
                 )
                 if sub_info is not None:
-                    tasks.append(sub_info)
+                    disk_subagents.append(sub_info)
+
+        known_ids = {
+            x
+            for tk in (disk_workflows + disk_subagents + disk_tasks)
+            for x in (tk.id, tk.task_ref)
+            if x
+        }
 
         tr_dir = sess_dir / "tool-results"
         if tr_dir.is_dir():
-            for txt_path in sorted(tr_dir.glob("*.txt"), key=lambda p: p.stat().st_mtime, reverse=True)[:10]:
+            try:
+                tr_files = sorted(tr_dir.glob("*.txt"), key=lambda p: p.stat().st_mtime, reverse=True)[:10]
+            except OSError:
+                tr_files = []
+            for txt_path in tr_files:
+                if txt_path.stem in known_ids:
+                    continue
                 try:
                     st = txt_path.stat()
                 except OSError:
@@ -1325,7 +1963,7 @@ def _collect_claude_tasks(
                     txt_path,
                     lambda p=txt_path: _read_tail_lines(p, max_bytes=16_384, max_lines=_MAX_TASK_TAIL_LINES),
                 )
-                tasks.append(
+                output_tasks.append(
                     AgentTaskInfo(
                         id=txt_path.stem,
                         agent="claude-code",
@@ -1336,12 +1974,36 @@ def _collect_claude_tasks(
                         started_at=min(st.st_ctime, st.st_mtime),
                         updated_at=st.st_mtime,
                         tail_lines=tail,
-                        kind="task",
+                        kind="output",
                     )
                 )
 
-    tasks.sort(key=lambda t: t.updated_at, reverse=True)
+    # Deduplicate inline JSONL tool_use stubs already backed by rich disk workflow/subagent artifacts
+    disk_refs = {tk.task_ref for tk in (disk_workflows + disk_subagents) if tk.task_ref}
+    disk_wf_titles = {tk.title.lower() for tk in disk_workflows}
+    filtered_inline: List[AgentTaskInfo] = []
+    for itk in inline_tasks:
+        if itk.id in disk_refs or (itk.task_ref and itk.task_ref in disk_refs):
+            continue
+        if itk.kind == "workflow" and itk.title.lower() in disk_wf_titles:
+            continue
+        filtered_inline.append(itk)
+
+    tasks: List[AgentTaskInfo] = disk_workflows + disk_subagents + disk_tasks + filtered_inline + output_tasks
+    tasks.sort(key=_task_priority_sort_key)
     return tasks
+
+
+def _task_priority_sort_key(t: AgentTaskInfo) -> Tuple[int, float]:
+    if t.status in ("running", "in_progress"):
+        rank = 0
+    elif t.kind in ("workflow", "subagent", "cron"):
+        rank = 1
+    elif t.kind == "task":
+        rank = 2
+    else:
+        rank = 3
+    return (rank, -t.updated_at)
 
 
 def _format_local_hms(raw: Any) -> str:
@@ -1465,7 +2127,20 @@ def _tool_category(tool_name: str) -> str:
     return "Razonamiento / UI"
 
 
-def _read_new_jsonl_lines(path: Path, kind: str) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
+_CLAUDE_TOKEN_LINE_NEEDLES = (
+    b'"assistant"',
+    b'"cost-state"',
+    b'"ai-title"',
+    b'"file-history-delta"',
+    b'"permissionMode"',
+)
+
+
+def _read_new_jsonl_lines(
+    path: Path,
+    kind: str,
+    line_needles: Optional[Tuple[bytes, ...]] = None,
+) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
     """Read only newly appended complete JSONL lines using a byte-offset cache."""
     key = f"{kind}:{path}"
     try:
@@ -1493,12 +2168,14 @@ def _read_new_jsonl_lines(path: Path, kind: str) -> Tuple[Dict[str, Any], List[D
         if last_nl != -1:
             complete = chunk[: last_nl + 1]
             state["offset"] += len(complete)
-            for raw_line in complete.decode("utf-8", errors="replace").splitlines():
-                raw_line = raw_line.strip()
-                if not raw_line:
+            for raw_bytes in complete.splitlines():
+                raw_bytes = raw_bytes.strip()
+                if not raw_bytes:
+                    continue
+                if line_needles is not None and not any(n in raw_bytes for n in line_needles):
                     continue
                 try:
-                    obj = json.loads(raw_line)
+                    obj = json.loads(raw_bytes.decode("utf-8", errors="replace"))
                 except ValueError:
                     continue
                 if isinstance(obj, dict):
@@ -1512,12 +2189,15 @@ def _read_new_jsonl_lines(path: Path, kind: str) -> Tuple[Dict[str, Any], List[D
 
 def _update_claude_token_file(jpath: Path, project_root: Optional[Path] = None) -> Dict[str, Any]:
     """Incrementally fold new lines of one Claude JSONL into its cached per-request turn map."""
-    state, new_objs = _read_new_jsonl_lines(jpath, "claude")
+    state, new_objs = _read_new_jsonl_lines(jpath, "claude", line_needles=_CLAUDE_TOKEN_LINE_NEEDLES)
     turns: Dict[str, Dict[str, Any]] = state["turns"]
     subagents: List[str] = state.setdefault("subagents", [])
     workflows: List[str] = state.setdefault("workflows", [])
     touched_files: List[str] = state.setdefault("touched_files", [])
     for idx, obj in enumerate(new_objs):
+        pm = obj.get("permissionMode")
+        if isinstance(pm, str) and pm.strip():
+            state["permission_mode"] = pm.strip()
         ev_type = obj.get("type", "")
         if ev_type == "cost-state" and isinstance(obj.get("totalCostUSD"), (int, float)):
             state["cost"] = float(obj["totalCostUSD"])
@@ -1550,7 +2230,9 @@ def _update_claude_token_file(jpath: Path, project_root: Optional[Path] = None) 
                         subagents.append(desc)
                 elif tname == "Workflow":
                     spath = str(inp.get("scriptPath") or inp.get("workflow") or "").strip()
-                    wlabel = f"Workflow: {Path(spath).name if spath else 'workflow'}"
+                    m_name, _, _ = _parse_claude_workflow_script_meta(str(inp.get("script") or ""))
+                    wname = m_name or (Path(spath).name if spath else "workflow")
+                    wlabel = f"Workflow: {wname}"
                     if wlabel not in workflows:
                         workflows.append(wlabel)
                 elif tname == "Skill" and inp.get("skill"):
@@ -1609,6 +2291,26 @@ def _update_claude_token_file(jpath: Path, project_root: Optional[Path] = None) 
     return state
 
 
+def _read_completed_wf_token_meta(wf_path: Path) -> Optional[Tuple[str, int, str]]:
+    """Extract `(run_id, total_tokens, default_model)` from a completed `wf_*.json` in <1ms."""
+
+    def _build() -> Optional[Tuple[str, int, str]]:
+        try:
+            data = json.loads(wf_path.read_text(encoding="utf-8", errors="replace"))
+        except (OSError, ValueError):
+            return None
+        if not isinstance(data, dict):
+            return None
+        tot = _safe_int(data.get("totalTokens"), 0)
+        if tot <= 0:
+            return None
+        rid = str(data.get("runId") or wf_path.stem).strip()
+        mdl = str(data.get("defaultModel") or "").strip()
+        return (rid, tot, mdl)
+
+    return _cached_by_stat("claude_wf_tok", wf_path, _build)
+
+
 def _parse_claude_tokens(
     jpath: Path,
     session_id: str,
@@ -1616,8 +2318,9 @@ def _parse_claude_tokens(
     subagent_paths: Sequence[Path] = (),
     counted: Optional[set] = None,
     project_root: Optional[Path] = None,
+    completed_wf_paths: Sequence[Path] = (),
 ) -> Tuple[SessionTokenSummary, Dict[str, TokenConsumer]]:
-    """Token summary of one Claude session: main transcript plus its subagent transcripts.
+    """Token summary of one Claude session: main transcript plus its subagent transcripts and completed workflows.
 
     ``counted`` holds API-call keys already attributed to an earlier session, so a call
     replayed by a resumed session is counted once (same rule as ccusage).
@@ -1630,6 +2333,23 @@ def _parse_claude_tokens(
             if key not in counted:
                 counted.add(key)
                 turns[key] = turn
+    for wf_p in completed_wf_paths:
+        wf_meta = _read_completed_wf_token_meta(wf_p)
+        if wf_meta is None:
+            continue
+        rid, tot_tok, wf_mdl = wf_meta
+        wf_key = f"wf_run:{rid}"
+        if wf_key not in counted:
+            counted.add(wf_key)
+            turns[wf_key] = {
+                "in": tot_tok,
+                "cache": 0,
+                "out": 0,
+                "think": 0,
+                "tools": ["Workflow"],
+                "modules": [],
+                "model": wf_mdl,
+            }
     return _aggregate_turn_map(
         tool_name="claude-code",
         session_id=session_id,
@@ -2031,10 +2751,44 @@ def _collect_claude_sessions(
         if token_acc is not None:
             counted: set = set()
             for jpath in all_jsonl:
-                subs = sorted((proj_dir / jpath.stem / "subagents").glob("*.jsonl"))
+                sdir = proj_dir / jpath.stem
+                sub_root = sdir / "subagents"
+                wf_root = sdir / "workflows"
+                sub_wf_root = sub_root / "workflows"
+                subs: List[Path] = []
+                completed_wfs: List[Path] = []
+                try:
+                    if sub_root.is_dir():
+                        subs = sorted(sub_root.glob("*.jsonl"))
+                    seen_wf_stems: set = set()
+                    if wf_root.is_dir():
+                        for wf_meta_json in sorted(wf_root.glob("wf_*.json")):
+                            seen_wf_stems.add(wf_meta_json.stem)
+                            raw_tail = "\n".join(_read_tail_lines(wf_meta_json, max_bytes=2048, max_lines=5))
+                            if '"totalTokens"' in raw_tail or '"workflowProgress"' in raw_tail:
+                                completed_wfs.append(wf_meta_json)
+                            else:
+                                run_dir = sub_wf_root / wf_meta_json.stem
+                                if run_dir.is_dir():
+                                    subs.extend(p for p in sorted(run_dir.glob("*.jsonl")) if p.name != "journal.jsonl")
+                    if sub_wf_root.is_dir():
+                        for run_dir in sorted(sub_wf_root.iterdir()):
+                            if run_dir.is_dir() and run_dir.name not in seen_wf_stems:
+                                subs.extend(p for p in sorted(run_dir.glob("*.jsonl")) if p.name != "journal.jsonl")
+                except OSError:
+                    pass
                 token_acc.append(
-                    _parse_claude_tokens(jpath, jpath.stem, jpath.stem[:12], subs, counted, project_root=project_root)
+                    _parse_claude_tokens(
+                        jpath,
+                        jpath.stem,
+                        jpath.stem[:12],
+                        subs,
+                        counted,
+                        project_root=project_root,
+                        completed_wf_paths=completed_wfs,
+                    )
                 )
+        default_pm = _read_claude_default_permission_mode(project_root, claude_home)
         for jpath in all_jsonl[::-1][:_MAX_LISTED_SESSIONS]:
             sid = jpath.stem
             sess = sessions_by_id.get(sid)
@@ -2071,26 +2825,82 @@ def _collect_claude_sessions(
             sess.pending_reason = str(parsed["pending_reason"] or "")
             sess.voice_active = bool(parsed["voice_active"])
             sess.last_assistant_text = str(parsed["last_assistant_text"] or "")
+            eff_pm = str(parsed.get("permission_mode") or tok_state.get("permission_mode") or default_pm or "").strip()
+            sess.permission_mode = eff_pm
             inline_by_sid[sid] = list(parsed["inline_tasks"])
             meta = str(parsed["meta"] or "")
             if meta:
                 sess.meta = f"{sess.meta} · {meta}" if sess.meta else meta
             sess.updated_at = max(sess.updated_at, jpath.stat().st_mtime)
-            if sess.pending_reason and (time.time() - sess.updated_at) <= _STALE_PENDING_SECONDS:
-                sess.status = "pending"
+            pending_entries = list(parsed.get("pending_entries") or ())
+            if pending_entries and (time.time() - sess.updated_at) <= _STALE_PENDING_SECONDS:
+                pm_low = eff_pm.lower()
+                blocking_reason = ""
+                for ptool, preason, is_explicit in pending_entries:
+                    if is_explicit:
+                        blocking_reason = preason
+                        break
+                    is_auto = (
+                        pm_low in _CLAUDE_AUTO_PERMISSION_MODES
+                        or ptool in _CLAUDE_READONLY_TOOLS
+                        or (pm_low == "acceptedits" and ptool in _CLAUDE_ACCEPT_EDITS_TOOLS)
+                    )
+                    if not is_auto:
+                        blocking_reason = preason
+                if blocking_reason:
+                    sess.pending_reason = blocking_reason
+                    sess.status = "pending"
+                else:
+                    sess.pending_reason = ""
+                    sess.status = "running"
             else:
                 sess.pending_reason = ""
 
+    now_ts = time.time()
     for sid, sess in sessions_by_id.items():
-        sess.tasks = _collect_claude_tasks(
-            sid,
-            claude_home,
-            proj_dir=proj_dir,
-            inline_tasks=inline_by_sid.get(sid, ()),
-        )
+        inlines = inline_by_sid.get(sid, ())
+        tasks_dir = claude_home / "tasks" / sid
+        sess_dir = (proj_dir / sid) if proj_dir is not None else None
+        dir_sig_parts: List[Any] = [sess.updated_at, len(inlines)]
+        for dp in (
+            tasks_dir,
+            (sess_dir / "workflows") if sess_dir else None,
+            (sess_dir / "subagents") if sess_dir else None,
+            (sess_dir / "subagents" / "workflows") if sess_dir else None,
+        ):
+            if dp is None:
+                dir_sig_parts.append(0)
+                continue
+            try:
+                dir_sig_parts.append(dp.stat().st_mtime_ns)
+            except OSError:
+                dir_sig_parts.append(0)
+        cache_key = f"{claude_home}:{proj_dir}:{sid}"
+        dir_sig = tuple(dir_sig_parts)
+        cached_tasks = _CLAUDE_TASKS_CACHE.get(cache_key)
+        is_idle_old = (now_ts - sess.updated_at) > _IDLE_TASK_CACHE_AGE_SECONDS
+        if (
+            is_idle_old
+            and cached_tasks is not None
+            and cached_tasks[0] == dir_sig
+            and not any(t.status in ("running", "in_progress") for t in cached_tasks[1])
+        ):
+            sess.tasks = list(cached_tasks[1])
+        else:
+            sess.tasks = _collect_claude_tasks(
+                sid,
+                claude_home,
+                proj_dir=proj_dir,
+                inline_tasks=inlines,
+            )
+            _CLAUDE_TASKS_CACHE[cache_key] = (dir_sig, list(sess.tasks))
         for tk in sess.tasks:
             if tk.kind == "subagent" and tk.title not in sess.subagents:
                 sess.subagents.append(tk.title)
+            elif tk.kind == "workflow" and tk.title not in sess.workflows:
+                sess.workflows.append(tk.title)
+        if len(sess.workflows) > 1:
+            sess.workflows = [w for w in sess.workflows if w.strip().lower() != "workflow: workflow"]
         for member in team_members.get(sid, ()):
             if member not in sess.subagents:
                 sess.subagents.append(member)
@@ -2106,6 +2916,9 @@ def _collect_claude_sessions(
     return sorted(sessions_by_id.values(), key=lambda s: s.updated_at, reverse=True)
 
 
+_AGY_WS_CACHE: Dict[str, Tuple[Tuple[int, int, int, int], Tuple[set, Dict[str, Tuple[str, str, int, str]], set]]] = {}
+
+
 def _antigravity_workspace_conversations(
     antigravity_home: Path,
     project_root: Path,
@@ -2115,8 +2928,24 @@ def _antigravity_workspace_conversations(
     try:
         if not db_path.is_file():
             return None, {}, set()
+        db_st = db_path.stat()
     except OSError:
         return None, {}, set()
+
+    wal_path = db_path.with_name(db_path.name + "-wal")
+    try:
+        wal_st = wal_path.stat()
+        wal_sig = (wal_st.st_mtime_ns, wal_st.st_size)
+    except OSError:
+        wal_sig = (0, 0)
+
+    root = _normalize_path_str(str(project_root))
+    cache_key = f"{db_path}:{root}"
+    sig = (db_st.st_mtime_ns, db_st.st_size, wal_sig[0], wal_sig[1])
+    cached = _AGY_WS_CACHE.get(cache_key)
+    if cached is not None and cached[0] == sig:
+        return cached[1]
+
     try:
         con = sqlite3.connect(f"file:{db_path.as_posix()}?mode=ro", uri=True, timeout=1.0)
         try:
@@ -2139,7 +2968,7 @@ def _antigravity_workspace_conversations(
             con.close()
     except sqlite3.Error:
         return None, {}, set()
-    root = _normalize_path_str(str(project_root))
+
     ids = set()
     all_indexed_ids = set()
     meta_map: Dict[str, Tuple[str, str, int, str]] = {}
@@ -2172,7 +3001,9 @@ def _antigravity_workspace_conversations(
             if ws == root or ws.startswith(root + "/"):
                 ids.add(conv_id)
                 break
-    return ids, meta_map, all_indexed_ids
+    result = (ids, meta_map, all_indexed_ids)
+    _AGY_WS_CACHE[cache_key] = (sig, result)
+    return result
 
 
 def _antigravity_matches_project(conv_dir: Path, project_root: Path, seen_ids: set) -> bool:
@@ -2393,12 +3224,17 @@ def _parse_antigravity_transcript(transcript: Path, conv_id: str, project_root: 
                 tid = f"step-{step_idx}-{tc_idx}" if step_idx is not None else f"tc-{len(inline_tasks)}"
                 if tname == "run_workflow":
                     spath = str(args.get("ScriptPath") or "").strip()
+                    py_src = str(args.get("Script") or "").strip()
                     desc = str(args.get("Description") or (Path(spath).name if spath else "workflow")).strip()
                     wlabel = f"run_workflow: {desc}"
                     if spath and Path(spath).name not in wlabel:
                         wlabel = f"{wlabel} ({Path(spath).name})"
                     if wlabel not in workflows:
                         workflows.append(wlabel)
+                    py_phases = [
+                        WorkflowPhaseInfo(index=i + 1, title=_unescape_js_str(m.group(2)), status="done")
+                        for i, m in enumerate(_PY_PHASE_RE.finditer(py_src))
+                    ] if py_src else []
                     inline_tasks.append(
                         AgentTaskInfo(
                             id=tid,
@@ -2409,8 +3245,11 @@ def _parse_antigravity_transcript(transcript: Path, conv_id: str, project_root: 
                             log_path=transcript,
                             started_at=step_ts,
                             updated_at=step_ts,
-                            tail_lines=[wlabel],
+                            tail_lines=[wlabel] + [f"◆ Fase {p.index}: {p.title}" for p in py_phases],
                             kind="workflow",
+                            agent_type="workflow",
+                            summary=desc,
+                            phases=py_phases,
                         )
                     )
                 elif tname == "schedule":
@@ -2678,6 +3517,7 @@ def collect_telemetry(
     include_slow: bool = True,
     include_git: bool = True,
     force_deps: bool = False,
+    include_tokens: bool = True,
 ) -> TelemetrySnapshot:
     """Collect a full read-only snapshot of `.aos/`, Git, and local AI sessions.
 
@@ -2731,12 +3571,17 @@ def collect_telemetry(
     else:
         git_snap = prev_snapshot.git
 
-    token_acc: List[Tuple[SessionTokenSummary, Dict[str, TokenConsumer]]] = []
+    token_acc: Optional[List[Tuple[SessionTokenSummary, Dict[str, TokenConsumer]]]] = [] if include_tokens else None
     sessions = _collect_claude_sessions(root, c_home, token_acc=token_acc) + _collect_antigravity_sessions(root, a_home, token_acc=token_acc)
     sessions.sort(key=lambda s: s.updated_at, reverse=True)
     all_tasks = [task for sess in sessions for task in sess.tasks]
-    all_tasks.sort(key=lambda t: t.updated_at, reverse=True)
-    token_summary = _merge_token_summaries(root, token_acc)
+    all_tasks.sort(key=_task_priority_sort_key)
+    if include_tokens and token_acc is not None:
+        token_summary = _merge_token_summaries(root, token_acc)
+    elif prev_snapshot is not None:
+        token_summary = prev_snapshot.tokens
+    else:
+        token_summary = TokenSummary()
 
     return TelemetrySnapshot(
         timestamp=time.time(),

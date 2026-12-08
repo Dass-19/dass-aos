@@ -516,7 +516,7 @@ MarkdownFence {
 }
 
 #agents-col-left {
-    width: 32;
+    width: 34;
     min-width: 26;
     height: 100%;
     margin-right: 1;
@@ -531,10 +531,17 @@ MarkdownFence {
 }
 
 #agents-col-right {
-    width: 34;
+    width: 36;
     min-width: 26;
     height: 100%;
     layout: vertical;
+}
+
+#agents-col-left DataTable,
+#agents-col-right DataTable,
+#agents-graph-log,
+#agents-task-log {
+    overflow-x: hidden;
 }
 
 #sessions-action-bar {
@@ -568,11 +575,10 @@ MarkdownFence {
 }
 
 #tasks-filter-bar {
-    display: none;
-}
-
-#agent-view-bar {
-    display: none;
+    height: 1;
+    layout: horizontal;
+    align: left middle;
+    margin-bottom: 0;
 }
 
 .filter-pill {
@@ -704,6 +710,14 @@ MarkdownFence {
     color: #e2e8f0;
     padding: 0 1;
     overflow: hidden hidden;
+}
+
+#agent-center-canvas {
+    display: none;
+    height: 1fr;
+    background: #080e18;
+    color: #e2e8f0;
+    padding: 0 1;
 }
 
 #agent-terminal-pane:focus, #zoom-terminal-pane:focus {

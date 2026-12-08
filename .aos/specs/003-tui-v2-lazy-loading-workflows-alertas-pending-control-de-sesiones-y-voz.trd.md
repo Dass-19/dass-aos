@@ -31,7 +31,7 @@ prd: 003-tui-v2-lazy-loading-workflows-alertas-pending-control-de-sesiones-y-voz
 - **HTTP / Eventos externos**: sin cambios.
 - **Esquemas y tipos internos (`dass_aos/telemetry.py` & `dass_aos/tui/controller.py`)**:
   - `AgentTaskInfo`:
-    - Nuevos campos: `started_at: float = 0.0`, `kind: str = "task"` (`"task" | "subagent" | "workflow" | "cron"`), `agent_type: str = ""` (ej. `"reviewer"`, `"Explore"`).
+    - Nuevos campos: `started_at: float = 0.0`, `kind: str = "task"` (`"task" | "subagent" | "workflow" | "cron" | "output"`), `agent_type: str = ""` (ej. `"reviewer"`, `"Explore"`), `summary: str = ""`, `phases: List[WorkflowPhaseInfo] = []`, `subagents: List[WorkflowAgentNode] = []`, `total_tokens: int = 0`, `tool_calls: int = 0`, `model: str = ""`, `error: str = ""`, `logs: List[str] = []`.
     - Propiedad `duration_seconds -> float`: `max(0.0, (updated_at or time.time()) - started_at)` cuando `started_at > 0`.
   - `AgentSessionInfo`:
     - Nuevos campos:
@@ -50,9 +50,10 @@ prd: 003-tui-v2-lazy-loading-workflows-alertas-pending-control-de-sesiones-y-voz
    - En `AosTuiApp._apply_snapshot`, solo se invoca el actualizador de la pestaña activa (`TabbedContent.active`) además del header; se guarda un conjunto `_dirty_tabs: set[str]` y al cambiar de pestaña (`on_tabbed_content_tab_activated` / `action_switch_tab`) se sincroniza la pestaña recién activada al instante.
 2. **Mapeo de Workflows, Subagentes, Tasks y Archivos tocados (`CA-2`, `CA-3`)**:
    - **Claude Code**:
-     - `<session_id>/subagents/agent-<id>.meta.json` + `.jsonl`: crea `AgentTaskInfo(kind="subagent", agent="claude-code", status="finished" if meta.get("finished") else "running", started_at=first_jsonl_ts_or_ctime, updated_at=last_jsonl_ts_or_mtime, agent_type=meta.get("agentType"), title=meta.get("description"))` y extrae las últimas líneas de actividad/respuesta del subagente como `tail_lines`.
-     - `<session_id>/tool-results/*.txt`: crea `AgentTaskInfo(kind="task", started_at=ctime, updated_at=mtime)` con la cola del resultado.
-     - Llamadas en `<session_id>.jsonl` a `Workflow` (`input.scriptPath`), `Skill` (`input.skill`), `EnterPlanMode`/`ExitPlanMode`, `CronCreate` (`input.cron`, `input.prompt`) y `Bash`/`PowerShell`/`Agent` con `run_in_background=True`: se registran en `sess.workflows`, `sess.tasks` y `sess.activities` con sus timestamps ISO convertidos a epoch (`started_at`/`updated_at`).
+     - `<session_id>/workflows/wf_*.json` + `<session_id>/subagents/workflows/<run_id>/` (`journal.jsonl`, `agent-*.meta.json`, `agent-*.jsonl`): construye `AgentTaskInfo(kind="workflow")` con `workflowName` (o `meta.name` extraído de `script`), `summary`, `phases` (`WorkflowPhaseInfo`), progreso por agente (`WorkflowAgentNode` con estado `done`/`running`/`queued`/`error`, duración, tokens, tool calls y preview/error), `logs` y estado real (`running` mientras `journal.jsonl` sigue en curso, `failed` si `status == "failed"` o todos los agentes fallan, `partial` si hay fallos parciales, `finished` si completó sin errores), deduplicando contra `inline_tasks` por `taskId`.
+     - `<session_id>/subagents/agent-<id>.meta.json` + `.jsonl`: crea `AgentTaskInfo(kind="subagent", agent="claude-code", status="finished" if meta.get("finished") else "running", started_at=first_jsonl_ts_or_ctime, updated_at=last_jsonl_ts_or_mtime, agent_type=meta.get("agentType"), title=meta.get("description"))`, cuenta `tool_calls`, extrae `model` y las últimas líneas de actividad/respuesta como `tail_lines`, deduplicando por `toolUseId`.
+     - `<session_id>/tool-results/*.txt`: crea `AgentTaskInfo(kind="output", started_at=ctime, updated_at=mtime)` omitiendo volcados cuyo ID ya corresponde a un workflow/subagente rastreado y ordenándolos detrás de workflows/subagentes/tasks activas.
+     - Llamadas en `<session_id>.jsonl` a `Workflow` (`input.scriptPath` o `input.script` con `export const meta`), `Skill` (`input.skill`), `EnterPlanMode`/`ExitPlanMode`, `CronCreate` (`input.cron`, `input.prompt`) y `Bash`/`PowerShell`/`Agent` con `run_in_background=True`: se registran en `sess.workflows`, `sess.tasks` y `sess.activities` con sus timestamps ISO convertidos a epoch (`started_at`/`updated_at`).
      - Eventos `file-history-delta` (`trackingPath`) + llamadas `Write`/`Edit` (`file_path`): se normalizan respecto a `project_root` y se agregan a `sess.touched_files`.
      - Equipos en `~/.claude/teams/session-<prefix>/config.json`: se asocian a la sesión líder (`leadSessionId`) añadiendo sus miembros a `sess.subagents`.
    - **Antigravity**:

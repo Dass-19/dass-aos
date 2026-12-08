@@ -1097,6 +1097,457 @@ class TestTelemetry(unittest.TestCase):
         self.assertEqual(_format_local_hms(utc_iso), expected)
         self.assertEqual(_format_local_hms(""), "--:--:--")
 
+    def test_claude_workflows_parse_rich_runs_inflight_journals_errors_and_script_meta(self):
+        from dass_aos.telemetry import _encode_claude_cwd, collect_telemetry
+
+        proj_dir = self.claude_home / "projects" / _encode_claude_cwd(self.project_root)
+        sess_id = "sess-rich-wf"
+        sdir = proj_dir / sess_id
+        (sdir / "workflows").mkdir(parents=True)
+        (sdir / "subagents" / "workflows" / "wf_live-002").mkdir(parents=True)
+        (sdir / "tool-results").mkdir(parents=True)
+
+        # 1) Completed multi-phase workflow with parallel agents, tokens, and logs
+        (sdir / "workflows" / "wf_done-001.json").write_text(
+            json.dumps({
+                "runId": "wf_done-001",
+                "timestamp": "2026-11-26T18:23:50.157Z",
+                "taskId": "wvzylu7q8",
+                "workflowName": "matriz-v2-roles",
+                "summary": "Rehace la matriz de perfiles con verificación",
+                "status": "completed",
+                "startTime": 1795715793834,
+                "durationMs": 1635976,
+                "agentCount": 3,
+                "totalTokens": 450000,
+                "totalToolCalls": 48,
+                "defaultModel": "claude-opus-5-5",
+                "logs": ["HU: 2/2 módulos listos"],
+                "phases": [
+                    {"title": "HU", "detail": "un agente por módulo"},
+                    {"title": "Critico", "detail": "chequeo mecánico"},
+                ],
+                "workflowProgress": [
+                    {"type": "workflow_phase", "index": 1, "title": "HU"},
+                    {"type": "workflow_phase", "index": 2, "title": "Critico"},
+                    {
+                        "type": "workflow_agent",
+                        "index": 1,
+                        "label": "HU:CONT",
+                        "phaseIndex": 1,
+                        "phaseTitle": "HU",
+                        "agentId": "a111",
+                        "model": "claude-opus-5-5",
+                        "state": "done",
+                        "startedAt": 1795715794000,
+                        "durationMs": 120000,
+                        "tokens": 200000,
+                        "toolCalls": 20,
+                        "lastToolName": "StructuredOutput",
+                        "resultPreview": '{"summary": "- CONT: 7 roles revisados"}',
+                    },
+                    {
+                        "type": "workflow_agent",
+                        "index": 2,
+                        "label": "HU:FACT",
+                        "phaseIndex": 1,
+                        "phaseTitle": "HU",
+                        "agentId": "a222",
+                        "model": "claude-opus-5-5",
+                        "state": "done",
+                        "startedAt": 1795715795000,
+                        "durationMs": 130000,
+                        "tokens": 150000,
+                        "toolCalls": 16,
+                        "resultPreview": '{"modulo": "FACT", "filas_cambiadas": 22}',
+                    },
+                    {
+                        "type": "workflow_agent",
+                        "index": 3,
+                        "label": "matriz:critico",
+                        "phaseIndex": 2,
+                        "phaseTitle": "Critico",
+                        "agentId": "a333",
+                        "model": "claude-opus-5-5",
+                        "state": "done",
+                        "startedAt": 1795717205000,
+                        "durationMs": 80000,
+                        "tokens": 100000,
+                        "toolCalls": 12,
+                        "resultPreview": '{"summary": "- Chequeo 0 errores"}',
+                    },
+                ],
+            }),
+            encoding="utf-8",
+        )
+
+        # 2) In-flight running workflow (only initial launch stub in wf_*.json + live journal.jsonl + subagent transcript)
+        script_live = (
+            "export const meta = {\n"
+            "  name: 'plan-004-live',\n"
+            "  description: 'Ejecución en vivo de F2 y 4R',\n"
+            "  phases: [{ title: 'F2', detail: 'implementación' }, { title: 'F2 4R', detail: '4 lentes' }],\n"
+            "}\n"
+        )
+        (sdir / "workflows" / "wf_live-002.json").write_text(
+            json.dumps({
+                "runId": "wf_live-002",
+                "timestamp": "2026-11-26T19:50:00.000Z",
+                "taskId": "wlive999",
+                "script": script_live,
+            }),
+            encoding="utf-8",
+        )
+        live_sub_dir = sdir / "subagents" / "workflows" / "wf_live-002"
+        (live_sub_dir / "journal.jsonl").write_text(
+            "\n".join([
+                json.dumps({"type": "launched"}),
+                json.dumps({"type": "started", "agentId": "ag_done", "label": "F2:impl", "phase": "F2"}),
+                json.dumps({"type": "result", "agentId": "ag_done", "result": {"summary": "F2 implementado OK"}}),
+                json.dumps({"type": "started", "agentId": "ag_run", "label": "F2:risk", "phase": "F2 4R"}),
+            ]) + "\n",
+            encoding="utf-8",
+        )
+        (live_sub_dir / "agent-ag_run.meta.json").write_text(
+            json.dumps({
+                "agentType": "workflow-subagent",
+                "description": "F2:risk",
+                "workflowPhase": "F2 4R",
+                "model": "claude-opus-5-5",
+                "inWorkflowRun": True,
+            }),
+            encoding="utf-8",
+        )
+        (live_sub_dir / "agent-ag_run.jsonl").write_text(
+            json.dumps({
+                "type": "assistant",
+                "requestId": "req-wf-sub-1",
+                "timestamp": "2026-11-26T19:52:10Z",
+                "message": {
+                    "id": "msg-wf-sub-1",
+                    "model": "claude-opus-5-5",
+                    "usage": {"input_tokens": 500, "output_tokens": 120},
+                    "content": [{"type": "tool_use", "name": "Grep", "input": {"pattern": "outbox"}}],
+                },
+            }) + "\n",
+            encoding="utf-8",
+        )
+
+        # 3) Completed JSON where all agents failed (quota/rate limit) -> status must be "failed", not green "finished"
+        (sdir / "workflows" / "wf_err-003.json").write_text(
+            json.dumps({
+                "runId": "wf_err-003",
+                "timestamp": "2026-11-26T19:58:30.008Z",
+                "taskId": "wa91xuiur",
+                "workflowName": "aplicar-respuestas",
+                "summary": "Aplica respuestas a matriz v2",
+                "status": "completed",
+                "startTime": 1795723049106,
+                "durationMs": 60738,
+                "agentCount": 1,
+                "logs": ["[aplicar] failed: You've hit your 5-hour limit"],
+                "phases": [{"title": "Aplicar"}],
+                "workflowProgress": [
+                    {"type": "workflow_phase", "index": 1, "title": "Aplicar"},
+                    {
+                        "type": "workflow_agent",
+                        "index": 1,
+                        "label": "aplicar",
+                        "phaseIndex": 1,
+                        "phaseTitle": "Aplicar",
+                        "agentId": "aerr1",
+                        "state": "error",
+                        "error": "You've hit your 5-hour limit",
+                        "durationMs": 55873,
+                        "tokens": 107950,
+                        "toolCalls": 6,
+                    },
+                ],
+                "totalTokens": 107950,
+                "totalToolCalls": 6,
+            }),
+            encoding="utf-8",
+        )
+
+        # Spilled tool-result output should not outrank workflows or duplicate tracked taskIds
+        (sdir / "tool-results" / "bb8y7.txt").write_text("1\tlinea de salida larga\n", encoding="utf-8")
+
+        # Main session JSONL invokes Workflow via inline `script` (no scriptPath)
+        (proj_dir / f"{sess_id}.jsonl").write_text(
+            "\n".join([
+                json.dumps({"type": "ai-title", "aiTitle": "Orden de fases 004 y 003", "sessionId": sess_id}),
+                json.dumps({
+                    "type": "assistant",
+                    "timestamp": "2026-11-26T19:50:00Z",
+                    "message": {
+                        "content": [
+                            {"type": "tool_use", "id": "tu_live", "name": "Workflow", "input": {"script": script_live}},
+                        ]
+                    },
+                }),
+                json.dumps({
+                    "type": "user",
+                    "timestamp": "2026-11-26T19:50:01Z",
+                    "message": {
+                        "content": [
+                            {
+                                "type": "tool_result",
+                                "tool_use_id": "tu_live",
+                                "content": "Workflow launched in background. Task ID: wlive999",
+                            }
+                        ]
+                    },
+                }),
+            ]) + "\n",
+            encoding="utf-8",
+        )
+
+        snap = collect_telemetry(self.project_root, claude_home=self.claude_home, antigravity_home=self.agy_home)
+        cc = next(s for s in snap.sessions if s.session_id == sess_id)
+
+        # Never falls back to generic "Workflow: workflow"
+        self.assertFalse(any(w.strip().lower() == "workflow: workflow" for w in cc.workflows))
+        self.assertTrue(any("matriz-v2-roles" in w for w in cc.workflows))
+        self.assertTrue(any("plan-004-live" in w for w in cc.workflows))
+        self.assertTrue(any("aplicar-respuestas" in w for w in cc.workflows))
+
+        wf_tasks = [t for t in cc.tasks if t.kind == "workflow"]
+        # Deduplicated: 3 workflows total (tu_live merged with wf_live-002 via wlive999 / name)
+        self.assertEqual(len(wf_tasks), 3)
+        by_name = {t.title: t for t in wf_tasks}
+
+        done_wf = next(v for k, v in by_name.items() if "matriz-v2-roles" in k)
+        self.assertEqual(done_wf.status, "finished")
+        self.assertEqual(len(done_wf.phases), 2)
+        self.assertEqual(len(done_wf.phases[0].agents), 2)
+        self.assertEqual(done_wf.total_tokens, 450000)
+        self.assertEqual(done_wf.tool_calls, 48)
+
+        live_wf = next(v for k, v in by_name.items() if "plan-004-live" in k)
+        self.assertEqual(live_wf.status, "running")
+        self.assertEqual(len(live_wf.phases), 2)
+        self.assertEqual(live_wf.phases[0].status, "done")
+        self.assertEqual(live_wf.phases[1].status, "running")
+        run_ag = next(a for a in live_wf.subagents if a.label == "F2:risk")
+        self.assertEqual(run_ag.state, "running")
+        self.assertEqual(run_ag.last_tool, "Grep")
+
+        err_wf = next(v for k, v in by_name.items() if "aplicar-respuestas" in k)
+        self.assertEqual(err_wf.status, "failed")
+        self.assertIn("5-hour limit", err_wf.error)
+
+        # Workflows appear ahead of spilled tool-results output files
+        self.assertEqual(cc.tasks[0].kind, "workflow")
+        # Tokens from BOTH completed wf_*.json (450000 + 107950) AND in-flight subagent (500) are attributed to snap.tokens
+        self.assertGreaterEqual(snap.tokens.input_tokens, 450000 + 107950 + 500)
+
+        # Corrupt field types in a wf_*.json must degrade gracefully without crashing collect_telemetry
+        (sdir / "workflows" / "wf_corrupt-999.json").write_text(
+            json.dumps({
+                "runId": "wf_corrupt-999",
+                "totalTokens": {"bad": 1},
+                "durationMs": "nan-text",
+                "logs": "not-a-list",
+                "workflowProgress": "corrupt",
+            }),
+            encoding="utf-8",
+        )
+        snap_corrupt = collect_telemetry(self.project_root, claude_home=self.claude_home, antigravity_home=self.agy_home)
+        self.assertTrue(snap_corrupt.sessions)
+
+    def test_claude_permission_mode_auto_suppresses_false_pending_but_keeps_explicit_prompts(self):
+        from dass_aos.telemetry import _encode_claude_cwd, collect_telemetry
+
+        proj_dir = self.claude_home / "projects" / _encode_claude_cwd(self.project_root)
+        proj_dir.mkdir(parents=True, exist_ok=True)
+
+        # 1. Session in `auto` mode with an in-flight Bash tool_use -> running, NOT pending
+        s_auto = proj_dir / "sess-auto-bash.jsonl"
+        s_auto.write_text(
+            "\n".join([
+                json.dumps({
+                    "type": "user",
+                    "permissionMode": "auto",
+                    "message": {"role": "user", "content": "Ejecuta el comando en docker"},
+                }),
+                json.dumps({
+                    "type": "assistant",
+                    "message": {
+                        "id": "msg-a1",
+                        "stop_reason": "tool_use",
+                        "content": [{
+                            "type": "tool_use",
+                            "id": "tu-bash-1",
+                            "name": "Bash",
+                            "input": {"command": "docker exec web python manage.py migrate"},
+                        }],
+                    },
+                }),
+            ]) + "\n",
+            encoding="utf-8",
+        )
+
+        # 2. Session in `auto` mode with AskUserQuestion -> STILL pending
+        s_auto_ask = proj_dir / "sess-auto-ask.jsonl"
+        s_auto_ask.write_text(
+            "\n".join([
+                json.dumps({
+                    "type": "user",
+                    "permissionMode": "auto",
+                    "message": {"role": "user", "content": "Analiza el plan"},
+                }),
+                json.dumps({
+                    "type": "assistant",
+                    "message": {
+                        "id": "msg-a2",
+                        "stop_reason": "tool_use",
+                        "content": [{
+                            "type": "tool_use",
+                            "id": "tu-ask-1",
+                            "name": "AskUserQuestion",
+                            "input": {"questions": [{"question": "¿Confirmas migración?"}]},
+                        }],
+                    },
+                }),
+            ]) + "\n",
+            encoding="utf-8",
+        )
+
+        # 3. Session in `acceptEdits` mode with Edit -> running (not pending)
+        s_edits = proj_dir / "sess-accept-edits.jsonl"
+        s_edits.write_text(
+            "\n".join([
+                json.dumps({
+                    "type": "user",
+                    "permissionMode": "acceptEdits",
+                    "message": {"role": "user", "content": "Edita el archivo"},
+                }),
+                json.dumps({
+                    "type": "assistant",
+                    "message": {
+                        "id": "msg-e1",
+                        "stop_reason": "tool_use",
+                        "content": [{
+                            "type": "tool_use",
+                            "id": "tu-edit-1",
+                            "name": "Edit",
+                            "input": {"file_path": str(self.project_root / "app.py")},
+                        }],
+                    },
+                }),
+            ]) + "\n",
+            encoding="utf-8",
+        )
+
+        # 4. Session in `default` mode: Read -> running, Bash -> pending
+        s_def_read = proj_dir / "sess-default-read.jsonl"
+        s_def_read.write_text(
+            json.dumps({
+                "type": "assistant",
+                "message": {
+                    "id": "msg-r1",
+                    "stop_reason": "tool_use",
+                    "content": [{
+                        "type": "tool_use",
+                        "id": "tu-read-1",
+                        "name": "Read",
+                        "input": {"file_path": str(self.project_root / "README.md")},
+                    }],
+                },
+            }) + "\n",
+            encoding="utf-8",
+        )
+        s_def_bash = proj_dir / "sess-default-bash.jsonl"
+        s_def_bash.write_text(
+            json.dumps({
+                "type": "assistant",
+                "message": {
+                    "id": "msg-b1",
+                    "stop_reason": "tool_use",
+                    "content": [{
+                        "type": "tool_use",
+                        "id": "tu-bash-2",
+                        "name": "Bash",
+                        "input": {"command": "pytest"},
+                    }],
+                },
+            }) + "\n",
+            encoding="utf-8",
+        )
+
+        # 5. Parallel tool_use [AskUserQuestion, Grep] in auto mode -> Grep must NOT mask AskUserQuestion
+        s_parallel = proj_dir / "sess-parallel-ask-grep.jsonl"
+        s_parallel.write_text(
+            "\n".join([
+                json.dumps({
+                    "type": "user",
+                    "permissionMode": "auto",
+                    "message": {"role": "user", "content": "Consulta y pregunta"},
+                }),
+                json.dumps({
+                    "type": "assistant",
+                    "message": {
+                        "id": "msg-p1",
+                        "stop_reason": "tool_use",
+                        "content": [
+                            {
+                                "type": "tool_use",
+                                "id": "tu-p-ask",
+                                "name": "AskUserQuestion",
+                                "input": {"questions": [{"question": "¿Proceder con deploy?"}]},
+                            },
+                            {
+                                "type": "tool_use",
+                                "id": "tu-p-grep",
+                                "name": "Grep",
+                                "input": {"pattern": "TODO"},
+                            },
+                        ],
+                    },
+                }),
+            ]) + "\n",
+            encoding="utf-8",
+        )
+
+        snap = collect_telemetry(self.project_root, claude_home=self.claude_home, antigravity_home=self.agy_home)
+        by_id = {s.session_id: s for s in snap.sessions if s.tool == "claude-code"}
+
+        self.assertEqual(by_id["sess-auto-bash"].status, "running")
+        self.assertEqual(by_id["sess-auto-bash"].pending_reason, "")
+        self.assertEqual(by_id["sess-auto-bash"].permission_mode, "auto")
+
+        self.assertEqual(by_id["sess-auto-ask"].status, "pending")
+        self.assertIn("Confirmas migración", by_id["sess-auto-ask"].pending_reason)
+
+        self.assertEqual(by_id["sess-parallel-ask-grep"].status, "pending")
+        self.assertIn("Proceder con deploy", by_id["sess-parallel-ask-grep"].pending_reason)
+
+        self.assertEqual(by_id["sess-accept-edits"].status, "running")
+        self.assertEqual(by_id["sess-accept-edits"].pending_reason, "")
+
+        self.assertEqual(by_id["sess-default-read"].status, "running")
+        self.assertEqual(by_id["sess-default-bash"].status, "pending")
+        self.assertIn("Bash", by_id["sess-default-bash"].pending_reason)
+
+        # Verify _normalize_path_str always emits forward slashes (even on Windows)
+        from dass_aos.telemetry import _normalize_path_str
+        norm_p = _normalize_path_str(str(self.project_root / "sub"))
+        self.assertNotIn("\\", norm_p)
+        self.assertTrue(norm_p.startswith(_normalize_path_str(str(self.project_root)) + "/"))
+
+        # Also verify include_tokens=False preserves prev_snapshot.tokens without rescanning
+        snap_fast = collect_telemetry(
+            self.project_root,
+            claude_home=self.claude_home,
+            antigravity_home=self.agy_home,
+            prev_snapshot=snap,
+            include_slow=False,
+            include_git=False,
+            include_tokens=False,
+        )
+        self.assertIs(snap_fast.tokens, snap.tokens)
+
+
 
 
 

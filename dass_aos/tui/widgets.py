@@ -11,7 +11,14 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 from rich.text import Text
 
 from ..status import CHECKING, NEEDS_DECISION, READY, WORKING
-from ..telemetry import AgentSessionInfo, AgentTaskInfo, LiveEvent, RtkGainInfo, TelemetrySnapshot
+from ..telemetry import (
+    AgentSessionInfo,
+    AgentTaskInfo,
+    LiveEvent,
+    RtkGainInfo,
+    TelemetrySnapshot,
+    WorkflowPhaseInfo,
+)
 
 
 def format_tokens_compact(n: int) -> str:
@@ -1282,11 +1289,13 @@ AGENT_COLORS = {"claude-code": "#d9b15f", "antigravity": "#8aa8cc", "tui-runner"
 _AGENT_BADGES = {"claude-code": "CC", "antigravity": "AG", "tui-runner": "TUI"}
 _STATUS_LOOK = {
     "pending": ("!", "bold #fbbf24"),
+    "partial": ("▲", "bold #fbbf24"),
     "running": ("▸", "bold #d9b15f"), "in_progress": ("▸", "bold #d9b15f"),
     "busy": ("▸", "bold #d9b15f"), "active": ("▸", "bold #d9b15f"),
+    "queued": ("◌", "#64748b"),
     "recent": ("●", "#8aa8cc"), "idle": ("○", "#64748b"),
-    "finished": ("✓", "#34d399"), "completed": ("✓", "#34d399"),
-    "failed": ("✗", "bold #c46a6a"),
+    "finished": ("✓", "#34d399"), "completed": ("✓", "#34d399"), "done": ("✓", "#34d399"),
+    "failed": ("✗", "bold #c46a6a"), "error": ("✗", "bold #c46a6a"),
 }
 
 
@@ -1423,32 +1432,270 @@ def format_session_detail_summary(
     return t
 
 
+def _clean_workflow_name(title: str) -> str:
+    raw = (title or "").strip()
+    for prefix in ("Workflow:", "workflow:", "run_workflow:"):
+        if raw.startswith(prefix):
+            return raw[len(prefix):].strip()
+    return raw
+
+
+def workflow_phase_bar(phases: Sequence[WorkflowPhaseInfo], max_blocks: int = 12) -> Text:
+    """Segmented per-phase status bar (`▰` colored for active/done/failed phases, `▱` for pending)."""
+    bar = Text(no_wrap=True)
+    if not phases:
+        return bar
+    shown = list(phases[:max_blocks])
+    for ph in shown:
+        st = (ph.status or "pending").lower()
+        if st in ("done", "completed", "finished"):
+            bar.append("▰", style="#34d399")
+        elif st in ("running", "in_progress"):
+            bar.append("▰", style="bold #d9b15f")
+        elif st == "partial":
+            bar.append("▰", style="bold #fbbf24")
+        elif st in ("failed", "error"):
+            bar.append("▰", style="bold #c46a6a")
+        else:
+            bar.append("▱", style="#2b3c54")
+    if len(phases) > max_blocks:
+        bar.append(f"+{len(phases) - max_blocks}", style="#64748b")
+    return bar
+
+
+def format_task_row_cells(task: AgentTaskInfo, max_title: int = 18) -> Tuple[Text, Text, Text]:
+    """Render `(title_cell, status_cell, time_cell)` for `#agents-tasks-table` with semantic kind icons."""
+    title_cell = Text(no_wrap=True, overflow="ellipsis")
+    raw = re.sub(r"\.log$", "", (task.title or task.id).strip())
+    if task.kind == "workflow":
+        clean_nm = _clean_workflow_name(raw) or task.id
+        title_cell.append("◈ ", style="bold #a78bfa")
+        title_cell.append(_clip(clean_nm, max_title), style="bold #f8fafc")
+    elif task.kind == "subagent":
+        role_sep = raw.split(":", 1)[1].strip() if ":" in raw else raw
+        title_cell.append("◆ ", style="bold #c46a6a")
+        title_cell.append(_clip(role_sep, max_title), style="#e2e8f0")
+    elif task.kind == "cron":
+        clean_c = re.sub(r"^(?:cron|schedule):\s*", "", raw, flags=re.IGNORECASE)
+        title_cell.append("⟳ ", style="bold #d9b15f")
+        title_cell.append(_clip(clean_c, max_title), style="#cbd5e1")
+    elif task.kind == "output":
+        clean_o = re.sub(r"^output:\s*", "", raw, flags=re.IGNORECASE)
+        title_cell.append("· ", style="#475569")
+        title_cell.append(_clip(f"out:{clean_o}", max_title), style="#64748b")
+    else:
+        title_cell.append("▸ ", style="#8aa8cc")
+        title_cell.append(_clip(raw, max_title), style="#cbd5e1")
+
+    st_cell = status_icon_text(task.status)
+    anchor = task.started_at if task.started_at > 0 else task.updated_at
+    if task.started_at > 0 and (task.updated_at - task.started_at) >= 1.0:
+        t_str = format_duration_compact(task.updated_at - task.started_at)
+    elif anchor > 0:
+        t_str = dt.datetime.fromtimestamp(anchor).strftime("%H:%M")
+    else:
+        t_str = "-"
+    return title_cell, st_cell, Text(t_str, style="#94a3b8", no_wrap=True)
+
+
+def _status_pill(status: str) -> Text:
+    st = (status or "").lower()
+    if st in ("finished", "completed", "done"):
+        return Text(" ✓ COMPLETED ", style="bold #06120e on #34d399")
+    if st in ("running", "in_progress", "active"):
+        return Text(" ▸ RUNNING ", style="bold #0b1120 on #d9b15f")
+    if st == "partial":
+        return Text(" ▲ PARTIAL ", style="bold #0b1120 on #fbbf24")
+    if st in ("failed", "error"):
+        return Text(" ✗ FAILED ", style="bold #fee2e2 on #991b1b")
+    return Text(f" {status.upper() or 'IDLE'} ", style="bold #cbd5e1 on #1e293b")
+
+
+def format_task_detail_lines(task: AgentTaskInfo, width: int = 60) -> List[Text]:
+    """Render structured multi-line detail for a selected Workflow, Subagent, or Task."""
+    w = max(28, width)
+    out: List[Text] = []
+
+    if task.kind == "workflow":
+        wf_name = _clean_workflow_name(task.title or task.id)
+        hdr = Text(no_wrap=False)
+        hdr.append("◈ WORKFLOW · ", style="bold #a78bfa")
+        hdr.append(f"{wf_name}  ", style="bold #f8fafc")
+        hdr.append_text(_status_pill(task.status))
+        out.append(hdr)
+
+        metrics = Text(no_wrap=False)
+        dur = format_duration_compact(task.duration_seconds) if task.duration_seconds > 0 else "-"
+        metrics.append(f"⏱ {dur}", style="bold #d9b15f")
+        if task.phases:
+            done_ph = sum(1 for p in task.phases if p.status in ("done", "completed", "finished"))
+            metrics.append(f"  ·  ◆ {done_ph}/{len(task.phases)} fases", style="#8aa8cc")
+        if task.subagents:
+            done_ag = sum(1 for a in task.subagents if a.state in ("done", "completed", "finished"))
+            metrics.append(f"  ·  ● {done_ag}/{len(task.subagents)} ag", style="#c46a6a")
+        if task.tool_calls > 0:
+            metrics.append(f"  ·  ⚡ {task.tool_calls} tools", style="#cbd5e1")
+        if task.total_tokens > 0:
+            metrics.append(f"  ·  ◈ {format_tokens_compact(task.total_tokens)} tok", style="bold #34d399")
+        if task.model:
+            metrics.append(f"  ·  {task.model}", style="#64748b")
+        out.append(metrics)
+
+        if task.summary:
+            out.append(Text(_clip(task.summary, max(w * 2, 90)), style="#cbd5e1"))
+
+        if task.error:
+            err_t = Text(no_wrap=False)
+            err_t.append("✗ Error: ", style="bold #f87171")
+            err_t.append(task.error, style="#fca5a5")
+            out.append(err_t)
+
+        if task.phases:
+            ribbon = Text(no_wrap=False)
+            ribbon.append_text(workflow_phase_bar(task.phases, max_blocks=16))
+            ribbon.append("  ", style="#475569")
+            for idx, ph in enumerate(task.phases):
+                if idx > 0:
+                    ribbon.append(" ──► ", style="#475569")
+                p_icon, p_style = _STATUS_LOOK.get(ph.status, ("·", "#64748b"))
+                ag_cnt = f"({len(ph.agents)})" if ph.agents else ""
+                ribbon.append(f"[{p_icon} {ph.title}{ag_cnt}]", style=p_style)
+            out.append(ribbon)
+            out.append(Text("─" * min(w, 72), style="#1f2b3b"))
+
+            for ph in task.phases:
+                p_icon, p_style = _STATUS_LOOK.get(ph.status, ("·", "#64748b"))
+                ph_hdr = Text(no_wrap=False)
+                ph_hdr.append(f"{p_icon} Fase {ph.index} · {ph.title}", style=f"bold {p_style.replace('bold ', '')}")
+                if ph.detail:
+                    ph_hdr.append(f" — {_clip(ph.detail, max(24, w - 18))}", style="#94a3b8")
+                out.append(ph_hdr)
+
+                for ag_idx, ag in enumerate(ph.agents):
+                    is_last_ag = ag_idx == len(ph.agents) - 1
+                    branch = "  ╰─ " if is_last_ag else "  ├─ "
+                    a_icon, a_style = _STATUS_LOOK.get(ag.state, ("·", "#94a3b8"))
+                    ag_row = Text(no_wrap=False)
+                    ag_row.append(branch, style="#2f4058")
+                    ag_row.append(f"{a_icon} ", style=a_style)
+                    ag_row.append(f"{ag.label}", style="bold #f8fafc" if ag.state != "error" else "bold #fca5a5")
+                    meta_bits: List[str] = []
+                    if ag.duration_seconds > 0:
+                        meta_bits.append(format_duration_compact(ag.duration_seconds))
+                    if ag.tokens > 0:
+                        meta_bits.append(f"{format_tokens_compact(ag.tokens)} tok")
+                    if ag.tool_calls > 0:
+                        meta_bits.append(f"{ag.tool_calls} tools")
+                    if ag.last_tool and ag.state == "running":
+                        meta_bits.append(f"▸ {ag.last_tool}")
+                    if meta_bits:
+                        ag_row.append(f"  ({' · '.join(meta_bits)})", style="#8aa8cc")
+                    if ag.summary and w > 42:
+                        sum_style = "#fca5a5" if ag.state == "error" else "#cbd5e1"
+                        ag_row.append(f" │ {_clip(ag.summary, max(24, w - 34))}", style=sum_style)
+                    out.append(ag_row)
+                    if ag.summary and w <= 42:
+                        sub_s = Text(no_wrap=True, overflow="ellipsis")
+                        sub_s.append("     │ " if is_last_ag else "  │  │ ", style="#2f4058")
+                        sub_s.append(_clip(ag.summary, max(18, w - 8)), style="#fca5a5" if ag.state == "error" else "#94a3b8")
+                        out.append(sub_s)
+
+        filtered_detail_logs = [
+            lg for lg in task.logs
+            if not (task.error and "failed:" in lg.lower() and task.error[:24].lower() in lg.lower())
+        ]
+        if filtered_detail_logs:
+            out.append(Text("─" * min(w, 72), style="#1f2b3b"))
+            for lg in filtered_detail_logs:
+                lg_t = Text(no_wrap=False)
+                lg_t.append("• ", style="bold #d9b15f")
+                lg_t.append(lg, style="#e2e8f0")
+                out.append(lg_t)
+
+        if not task.phases and not task.logs and task.tail_lines:
+            for ln in task.tail_lines:
+                out.append(format_output_line(ln))
+        return out
+
+    if task.kind == "subagent":
+        hdr = Text(no_wrap=False)
+        hdr.append("◆ SUBAGENTE · ", style="bold #c46a6a")
+        hdr.append(f"{task.title or task.id}  ", style="bold #f8fafc")
+        hdr.append_text(status_text(task.status))
+        if task.duration_seconds > 0:
+            hdr.append(f"  ·  ⏱ {format_duration_compact(task.duration_seconds)}", style="#d9b15f")
+        if task.tool_calls > 0:
+            hdr.append(f"  ·  ⚡ {task.tool_calls} tools", style="#8aa8cc")
+        if task.model:
+            hdr.append(f"  ·  {task.model}", style="#64748b")
+        out.append(hdr)
+        out.append(Text("─" * min(w, 72), style="#1f2b3b"))
+        for ln in task.tail_lines:
+            out.append(format_output_line(ln))
+        return out
+
+    return [format_output_line(ln) for ln in task.tail_lines] or [Text("(sin salida)", style="#64748b")]
+
+
 def format_subagent_graph(
     sess: Optional[AgentSessionInfo],
     all_sessions: Sequence[AgentSessionInfo] = (),
     all_tasks: Sequence[AgentTaskInfo] = (),
+    expanded: bool = False,
+    width: int = 32,
 ) -> Text:
-    """Render a clean, structured topology tree of the coordinator session, its subagents, workflows, and message bus."""
+    """Render topology of workflows, phases, parallel subagents, and inter-agent messages (`CA-8`).
+
+    - `expanded=False`: Crisp sidebar tree tailored for `#agents-graph-box` (~30-34 cols), zero clipped status labels.
+    - `expanded=True`: Full-width studio Blueprint for Center Canvas (`g`), idle PTY preview, and `ZoomScreen` (`z`).
+    """
     out = Text(no_wrap=True, overflow="ellipsis")
     if sess is None:
-        out.append("Selecciona una sesión en la tabla izquierda para visualizar su grafo de subagentes.", style="#64748b")
+        out.append("Selecciona una sesión en la tabla izquierda para visualizar sus workflows y subagentes.", style="#64748b")
         return out
 
-    # Collect subagent/workflow tasks belonging to this session
-    sess_sub_tasks: List[AgentTaskInfo] = [
-        tk
-        for tk in all_tasks
-        if tk.session_id == sess.session_id and tk.kind in ("subagent", "workflow")
+    w = max(26, width)
+
+    # Collect session-scoped workflow & subagent tasks without cross-session leakage
+    sess_tasks: List[AgentTaskInfo] = [
+        tk for tk in all_tasks if tk.session_id == sess.session_id and tk.kind in ("workflow", "subagent")
     ]
     for tk in getattr(sess, "tasks", ()) or ():
-        if tk.kind in ("subagent", "workflow") and all(tk.id != x.id for x in sess_sub_tasks):
-            sess_sub_tasks.append(tk)
+        if tk.kind in ("workflow", "subagent") and all(tk.id != x.id for x in sess_tasks):
+            sess_tasks.append(tk)
 
-    # Build unified subagent node list preserving order
+    wf_tasks: List[AgentTaskInfo] = [tk for tk in sess_tasks if tk.kind == "workflow"]
+    sub_tasks: List[AgentTaskInfo] = [tk for tk in sess_tasks if tk.kind == "subagent"]
+
+    # Include inline workflow names declared on `sess.workflows` that have no `AgentTaskInfo` yet
+    known_wf_names = {_clean_workflow_name(tk.title).lower() for tk in wf_tasks}
+    skill_items: List[str] = []
+    for raw_wf in sess.workflows:
+        clean_w = raw_wf.strip()
+        if not clean_w:
+            continue
+        low_w = clean_w.lower()
+        if low_w.startswith(("workflow:", "run_workflow:")):
+            w_only = _clean_workflow_name(clean_w)
+            if w_only.lower() != "workflow" and w_only.lower() not in known_wf_names:
+                known_wf_names.add(w_only.lower())
+                wf_tasks.append(
+                    AgentTaskInfo(
+                        id=f"inline-{w_only}",
+                        agent=sess.tool,
+                        status="running" if sess.status in ("running", "active") else "finished",
+                        title=f"Workflow: {w_only}",
+                        session_id=sess.session_id,
+                        kind="workflow",
+                    )
+                )
+        else:
+            skill_items.append(clean_w)
+
+    # Build deduplicated standalone subagent nodes (excluding workflow items!)
     nodes: List[Dict[str, Any]] = []
     seen_names: set = set()
-
-    for tk in sess_sub_tasks:
+    for tk in sub_tasks:
         raw_title = tk.title or tk.id
         role_name = raw_title.split(":", 1)[1].strip() if ":" in raw_title else raw_title
         key_l = role_name.lower()
@@ -1456,31 +1703,39 @@ def format_subagent_graph(
             continue
         seen_names.add(key_l)
         seen_names.add(raw_title.lower())
-        detail = tk.tail_lines[-1] if tk.tail_lines else ""
+        detail = tk.summary or (tk.tail_lines[-1] if tk.tail_lines else "")
+        if detail.startswith("[") and "]" in detail and len(tk.tail_lines) > 1:
+            detail = tk.tail_lines[-1]
         nodes.append(
             {
                 "name": role_name,
-                "agent_type": tk.agent_type or tk.kind or "subagent",
+                "agent_type": tk.agent_type or "subagent",
                 "status": tk.status,
-                "dt": format_task_time_compact(tk.started_at, tk.updated_at),
+                "dur": format_duration_compact(tk.duration_seconds) if tk.duration_seconds > 0 else "",
+                "tools": tk.tool_calls,
+                "model": tk.model,
                 "detail": detail,
-                "kind": tk.kind,
             }
         )
 
     for sub_name in sess.subagents:
         clean_sub = sub_name.strip()
-        if not clean_sub or clean_sub.lower() in seen_names:
+        if not clean_sub:
+            continue
+        role_only = clean_sub.split(":", 1)[1].strip() if ":" in clean_sub else clean_sub
+        if clean_sub.lower() in seen_names or role_only.lower() in seen_names:
             continue
         seen_names.add(clean_sub.lower())
+        seen_names.add(role_only.lower())
         nodes.append(
             {
                 "name": clean_sub,
                 "agent_type": "subagent",
                 "status": "active" if sess.status in ("running", "active") else "finished",
-                "dt": "",
+                "dur": "",
+                "tools": 0,
+                "model": "",
                 "detail": "",
-                "kind": "subagent",
             }
         )
 
@@ -1496,13 +1751,223 @@ def format_subagent_graph(
         elif low.startswith(("subagent:", "agent:", "task:", "run_workflow:", "workflow:")):
             interactions.append((act.timestamp[:8], "spawn", summ))
 
-    # 1. Subagent & Workflow Topology (no redundant session title or tools list—those are in Sessions/Timeline)
-    if sess.workflows:
+    # ── EXPANDED STUDIO BLUEPRINT (`expanded=True`) ─────────────────────────────
+    if expanded:
+        if wf_tasks:
+            total_wf_ag = sum(len(wt.subagents) for wt in wf_tasks)
+            hdr_lbl = f"◈ WORKFLOWS ({len(wf_tasks)})" + (f" · {total_wf_ag} subagentes orquestados" if total_wf_ag else "")
+            out.append(hdr_lbl + "\n", style="bold #a78bfa")
+
+            for w_idx, wt in enumerate(wf_tasks):
+                if w_idx > 0:
+                    out.append("\n")
+                wname = _clean_workflow_name(wt.title or wt.id)
+                dur_s = format_duration_compact(wt.duration_seconds) if wt.duration_seconds > 0 else ""
+
+                out.append("╭─ ", style="#3b5270")
+                out.append(f"◈ {wname}  ", style="bold #f8fafc")
+                out.append_text(_status_pill(wt.status))
+                out.append("\n")
+
+                meta_parts: List[str] = []
+                if dur_s:
+                    meta_parts.append(f"⏱ {dur_s}")
+                if wt.phases:
+                    done_p = sum(1 for p in wt.phases if p.status in ("done", "completed", "finished"))
+                    meta_parts.append(f"◆ {done_p}/{len(wt.phases)} fases")
+                if wt.subagents:
+                    meta_parts.append(f"● {len(wt.subagents)} ag")
+                if wt.tool_calls > 0:
+                    meta_parts.append(f"⚡ {wt.tool_calls} tools")
+                if wt.total_tokens > 0:
+                    meta_parts.append(f"◈ {format_tokens_compact(wt.total_tokens)} tok")
+                if meta_parts:
+                    out.append("│  ", style="#3b5270")
+                    out.append("  ·  ".join(meta_parts) + "\n", style="#8aa8cc")
+
+                if wt.summary:
+                    out.append("│  ", style="#3b5270")
+                    out.append(_clip(wt.summary, max(44, w - 5)) + "\n", style="#cbd5e1")
+
+                if wt.error:
+                    out.append("│  ", style="#3b5270")
+                    out.append("✗ ", style="bold #f87171")
+                    out.append(_clip(wt.error, max(44, w - 7)) + "\n", style="bold #fca5a5")
+
+                filtered_logs = [
+                    lg for lg in wt.logs
+                    if not (wt.error and "failed:" in lg.lower() and wt.error[:24].lower() in lg.lower())
+                ]
+                has_logs = bool(filtered_logs)
+                if wt.phases:
+                    out.append("│  ", style="#3b5270")
+                    out.append_text(workflow_phase_bar(wt.phases, max_blocks=16))
+                    out.append("  ", style="#475569")
+                    for p_i, ph in enumerate(wt.phases):
+                        if p_i > 0:
+                            out.append(" ─► ", style="#475569")
+                        p_ic, p_st = _STATUS_LOOK.get(ph.status, ("·", "#64748b"))
+                        cnt_s = f"({len(ph.agents)})" if ph.agents else ""
+                        out.append(f"[{p_ic} {ph.index}·{ph.title}{cnt_s}]", style=p_st)
+                    out.append("\n")
+
+                    for p_i, ph in enumerate(wt.phases):
+                        is_last_ph = (p_i == len(wt.phases) - 1) and not has_logs
+                        p_branch = "╰─ " if is_last_ph else "├─ "
+                        p_pipe = "   " if is_last_ph else "│  "
+                        p_ic, p_st = _STATUS_LOOK.get(ph.status, ("·", "#64748b"))
+
+                        out.append(p_branch, style="#3b5270")
+                        out.append(f"{p_ic} Fase {ph.index}: {ph.title}", style=f"bold {p_st.replace('bold ', '')}")
+                        if ph.detail:
+                            out.append(f" — {_clip(ph.detail, max(30, w - 26))}", style="#94a3b8")
+                        out.append("\n")
+
+                        shown_agents = ph.agents[:8]
+                        for a_i, ag in enumerate(shown_agents):
+                            is_last_ag = (a_i == len(shown_agents) - 1) and len(ph.agents) <= len(shown_agents)
+                            a_br = "╰─ " if is_last_ag else "├─ "
+                            a_ic, a_st = _STATUS_LOOK.get(ag.state, ("·", "#94a3b8"))
+                            out.append(p_pipe, style="#3b5270")
+                            out.append(a_br, style="#2f4058")
+                            out.append(f"{a_ic} ", style=a_st)
+                            lbl_w = 13 if w < 64 else (16 if w < 78 else 20)
+                            out.append(f"{_clip(ag.label, lbl_w):<{lbl_w}}", style="bold #f8fafc" if ag.state != "error" else "bold #fca5a5")
+                            ag_bits: List[str] = []
+                            if ag.duration_seconds > 0:
+                                ag_bits.append(format_duration_compact(ag.duration_seconds))
+                            if ag.tokens > 0:
+                                ag_bits.append(format_tokens_compact(ag.tokens))
+                            if ag.tool_calls > 0:
+                                ag_bits.append(f"{ag.tool_calls}t")
+                            if ag.last_tool and ag.state == "running":
+                                ag_bits.append(f"▸{ag.last_tool}")
+                            used_cols = 8 + lbl_w
+                            if ag_bits:
+                                metrics_s = " · ".join(ag_bits)
+                                met_w = min(18, max(8, len(metrics_s)))
+                                out.append(f" {metrics_s:<{met_w}}", style="#8aa8cc")
+                                used_cols += 1 + met_w
+                            if ag.summary and (w - used_cols) >= 12:
+                                s_col = "#fca5a5" if ag.state == "error" else "#94a3b8"
+                                out.append(" │ " + _clip(ag.summary, max(10, w - used_cols - 4)), style=s_col)
+                            out.append("\n")
+                        if len(ph.agents) > len(shown_agents):
+                            out.append(p_pipe + f"╰─ … +{len(ph.agents) - len(shown_agents)} agentes más en esta fase\n", style="#64748b")
+                elif not wt.error:
+                    out.append("╰─ Ejecución completada\n", style="#64748b")
+
+                if filtered_logs:
+                    for l_i, lg in enumerate(filtered_logs[:3]):
+                        l_br = "╰─ " if l_i == len(filtered_logs[:3]) - 1 else "├─ "
+                        out.append(l_br, style="#3b5270")
+                        out.append("• " + _clip(lg, max(40, w - 6)) + "\n", style="#d9b15f")
+
+        if skill_items:
+            if wf_tasks:
+                out.append("\n")
+            out.append("◈ PIPELINE · SKILLS\n", style="bold #8aa8cc")
+            for idx, sk in enumerate(skill_items[:6]):
+                br = "╰─► " if idx == len(skill_items[:6]) - 1 else "├─► "
+                out.append(br, style="#2f4058")
+                out.append(sk + "\n", style="#cbd5e1")
+
+        if nodes:
+            if wf_tasks or skill_items:
+                out.append("\n")
+            out.append(f"● SUBAGENTES ({len(nodes)})\n", style="bold #c46a6a")
+            for idx, node in enumerate(nodes):
+                is_last = idx == len(nodes) - 1
+                br = "╰─► " if is_last else "├─► "
+                pipe = "    " if is_last else "│   "
+                out.append(br, style="bold #d9b15f")
+                out.append(f"[{node['agent_type']}] ", style="bold #c46a6a")
+                out.append(f"{node['name']}  ", style="bold #f8fafc")
+                out.append_text(status_text(node["status"]))
+                if node["dur"]:
+                    out.append(f"  ·  ⏱ {node['dur']}", style="#8aa8cc")
+                if node["tools"]:
+                    out.append(f"  ·  ⚡ {node['tools']} tools", style="#94a3b8")
+                out.append("\n")
+                if node["detail"]:
+                    out.append(pipe, style="#2f4058")
+                    arrow = "╰─◄ " if node["status"] in ("finished", "completed", "done") else "╰─► "
+                    a_col = "#34d399" if node["status"] in ("finished", "completed", "done") else "#fbbf24"
+                    out.append(arrow, style=f"bold {a_col}")
+                    out.append(_clip(node["detail"], max(40, w - 10)) + "\n", style="#94a3b8")
+        elif not wf_tasks:
+            out.append("○ Sin subagentes ni workflows delegados\n", style="bold #94a3b8")
+            out.append("  Ejecución inline directa\n", style="#64748b")
+
+        if interactions:
+            out.append("\n◆ MENSAJES INTER-AGENTE\n", style="bold #8aa8cc")
+            for ts, ikind, summ in interactions[-8:]:
+                arrow = "◄──" if ikind == "recv" else "──►"
+                color = "#5ec49b" if ikind == "recv" else ("#8aa8cc" if ikind == "msg" else "#d9b15f")
+                out.append(f"  {ts[:5]} ", style="#64748b")
+                out.append(f"{arrow} ", style=f"bold {color}")
+                out.append(_clip(summ, max(40, w - 14)) + "\n", style="#e2e8f0")
+
+        return out
+
+    # ── COMPACT SIDEBAR TREE (`expanded=False`, ~30-34 cols) ────────────────────
+    if wf_tasks:
+        out.append(f"◈ WORKFLOWS ({len(wf_tasks)})\n", style="bold #a78bfa")
+        for idx, wt in enumerate(wf_tasks[:6]):
+            is_last_w = (idx == len(wf_tasks[:6]) - 1) and not skill_items and not nodes and not interactions
+            br = "╰─" if is_last_w else "├─"
+            pipe = "  " if is_last_w else "│ "
+            wname = _clean_workflow_name(wt.title or wt.id)
+            dur_s = format_duration_compact(wt.duration_seconds) if wt.duration_seconds > 0 else ""
+            s_icon, s_style = _STATUS_LOOK.get(wt.status, ("·", "#94a3b8"))
+
+            name_budget = max(10, w - (len(dur_s) + 8 if dur_s else 7))
+            out.append(f"{br}◈ ", style="bold #a78bfa")
+            out.append(f"{_clip(wname, name_budget)} ", style="bold #f8fafc")
+            out.append(s_icon, style=s_style)
+            if dur_s:
+                out.append(f" {dur_s}", style="#8aa8cc")
+            out.append("\n")
+
+            if wt.phases or wt.subagents or wt.total_tokens:
+                out.append(pipe + " ", style="#2f4058")
+                if wt.phases:
+                    out.append_text(workflow_phase_bar(wt.phases, max_blocks=7))
+                    done_p = sum(1 for p in wt.phases if p.status in ("done", "completed", "finished"))
+                    out.append(f" {done_p}/{len(wt.phases)}", style="bold #cbd5e1")
+                if wt.subagents:
+                    out.append(f" · {len(wt.subagents)}ag", style="#c46a6a")
+                if wt.total_tokens > 0:
+                    out.append(f" · {format_tokens_compact(wt.total_tokens)}", style="#9aa59c")
+                out.append("\n")
+
+            if wt.error and wt.status in ("failed", "partial"):
+                out.append(pipe + " ", style="#2f4058")
+                out.append("✗ ", style="bold #f87171")
+                out.append(_clip(wt.error, max(16, w - 3)) + "\n", style="#fca5a5")
+            elif wt.status == "running" and wt.subagents:
+                active_ags = [a for a in wt.subagents if a.state in ("running", "queued")][:2]
+                for ag in active_ags:
+                    out.append(pipe + " ", style="#2f4058")
+                    out.append("▸ ", style="bold #d9b15f")
+                    lbl_t = f"{ag.label}" + (f" · {ag.last_tool}" if ag.last_tool else "")
+                    out.append(_clip(lbl_t, max(14, w - 6)) + "\n", style="#fde68a")
+            elif wt.phases:
+                trail_parts: List[str] = []
+                for ph in wt.phases[:3]:
+                    p_ic, _ = _STATUS_LOOK.get(ph.status, ("·", ""))
+                    trail_parts.append(f"{p_ic}{_clip(ph.title, 6)}")
+                if len(wt.phases) > 3:
+                    trail_parts.append(f"+{len(wt.phases) - 3}")
+                out.append(pipe + " ", style="#2f4058")
+                out.append(" → ".join(trail_parts) + "\n", style="#94a3b8")
+
+    if skill_items:
         out.append("◈ PIPELINE\n", style="bold #8aa8cc")
-        for idx, wf in enumerate(sess.workflows[:3]):
-            br = "╰─► " if idx == len(sess.workflows[:3]) - 1 and not nodes else "├─► "
+        for idx, wf in enumerate(skill_items[:3]):
+            br = "╰─► " if idx == len(skill_items[:3]) - 1 and not nodes else "├─► "
             out.append(br, style="#2f4058")
-            out.append(_clip(wf, 25) + "\n", style="#cbd5e1")
+            out.append(_clip(wf, max(16, w - 5)) + "\n", style="#cbd5e1")
 
     if nodes:
         out.append(f"● SUBAGENTES ({len(nodes)})\n", style="bold #c46a6a")
@@ -1510,14 +1975,15 @@ def format_subagent_graph(
             is_last = idx == len(nodes) - 1 and not interactions
             branch = "╰─" if is_last else "├─"
             pipe = "   " if is_last else "│  "
-            is_wf = node["kind"] == "workflow"
-            tag = "WF" if is_wf else "SUB"
-            tag_style = "bold #8aa8cc" if is_wf else "bold #c46a6a"
+            s_icon, s_style = _STATUS_LOOK.get(node["status"], ("·", "#94a3b8"))
+            dur_s = node["dur"]
+            name_budget = max(12, w - (len(dur_s) + 8 if dur_s else 7))
 
             out.append(f"{branch}► ", style="bold #d9b15f")
-            out.append(f"[{tag}] ", style=tag_style)
-            out.append(f"{_clip(node['name'], 17)} ", style="bold #f8fafc")
-            out.append_text(status_text(node["status"]))
+            out.append(f"{_clip(node['name'], name_budget)} ", style="bold #f8fafc")
+            out.append(s_icon, style=s_style)
+            if dur_s:
+                out.append(f" {dur_s}", style="#8aa8cc")
             out.append("\n")
 
             if node["detail"]:
@@ -1526,12 +1992,11 @@ def format_subagent_graph(
                     out.append(" ╰─◄ ", style="bold #34d399")
                 else:
                     out.append(" ╰─► ", style="bold #fbbf24")
-                out.append(_clip(node["detail"], 26) + "\n", style="#94a3b8")
-    else:
+                out.append(_clip(node["detail"], max(14, w - 8)) + "\n", style="#94a3b8")
+    elif not wf_tasks:
         out.append("○ Sin subagentes delegados\n", style="bold #94a3b8")
         out.append("  Ejecución inline directa\n", style="#64748b")
 
-    # 2. Inter-Agent Message Bus (selected session only)
     if interactions:
         out.append("◆ MENSAJES\n", style="bold #8aa8cc")
         for ts, ikind, summ in interactions[-4:]:
@@ -1539,7 +2004,7 @@ def format_subagent_graph(
             color = "#5ec49b" if ikind == "recv" else ("#8aa8cc" if ikind == "msg" else "#d9b15f")
             out.append(f"  {ts[:5]} ", style="#64748b")
             out.append(f"{arrow} ", style=f"bold {color}")
-            out.append(_clip(summ, 22) + "\n", style="#e2e8f0")
+            out.append(_clip(summ, max(14, w - 11)) + "\n", style="#e2e8f0")
 
     return out
 

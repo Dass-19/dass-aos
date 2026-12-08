@@ -82,6 +82,44 @@ def sync_engine_docs(project_root: Path, snapshots: Optional[Snapshots] = None) 
     return skipped
 
 
+_SKILL_GLOB_IGNORE_DIRS = frozenset({
+    ".git", "node_modules", ".venv", "venv", "__pycache__", ".mypy_cache",
+    ".pytest_cache", ".ruff_cache", "dist", "build", ".next", ".nuxt",
+    ".tox", "target", ".aos", ".idea", ".vscode",
+})
+
+
+def _glob_matches_pruned(project_root: Path, pattern: str) -> bool:
+    """Match a glob pattern under `project_root`, pruning heavy dirs for `**` patterns."""
+    if "**" not in pattern:
+        return next(project_root.glob(pattern), None) is not None
+    import fnmatch
+    import os
+
+    norm_pat = pattern.replace("\\", "/")
+    explicit_parts = set(norm_pat.split("/"))
+    ignore_dirs = _SKILL_GLOB_IGNORE_DIRS - explicit_parts
+    # Common fast-path: `**/*.ext` or `**/filename`
+    suffix_pat = norm_pat[3:] if norm_pat.startswith("**/") and "/" not in norm_pat[3:] else None
+    # Also support `**/` matching zero intermediate directories (e.g. `infra/**/*.tf` -> `infra/main.tf`)
+    zero_dir_pat = norm_pat.replace("**/", "") if "**/" in norm_pat else None
+    root_str = str(project_root)
+    for dirpath, dirnames, filenames in os.walk(root_str):
+        dirnames[:] = [d for d in dirnames if d not in ignore_dirs]
+        if suffix_pat is not None:
+            for fname in filenames:
+                if fnmatch.fnmatch(fname, suffix_pat):
+                    return True
+            continue
+        rel_dir = os.path.relpath(dirpath, root_str).replace("\\", "/")
+        prefix = "" if rel_dir == "." else rel_dir + "/"
+        for fname in filenames:
+            rel_file = prefix + fname
+            if fnmatch.fnmatch(rel_file, norm_pat) or (zero_dir_pat and fnmatch.fnmatch(rel_file, zero_dir_pat)):
+                return True
+    return False
+
+
 def skill_applies(spec: Path, project_root: Path) -> bool:
     """True unless the spec declares `applies_when: [globs]` and none matches."""
     for line in spec.read_text(encoding="utf-8").splitlines():
@@ -92,8 +130,7 @@ def skill_applies(spec: Path, project_root: Path) -> bool:
                 raise ValueError(
                     f"{spec.name}: `applies_when` debe ser una lista JSON de globs ({exc.msg})"
                 ) from exc
-            # ponytail: plain Path.glob, keep patterns shallow; add ignore dirs if a ** pattern gets slow
-            return any(next(project_root.glob(p), None) for p in patterns)
+            return any(_glob_matches_pruned(project_root, p) for p in patterns)
     return True
 
 
