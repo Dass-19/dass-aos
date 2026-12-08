@@ -261,7 +261,7 @@ HelpScreen, ZoomScreen, NewSessionScreen, CliInstallScreen {
 }
 
 #new-session-dialog {
-    width: 56;
+    width: 66;
     height: auto;
     background: #0b121c;
     border: round $gold;
@@ -276,20 +276,28 @@ HelpScreen, ZoomScreen, NewSessionScreen, CliInstallScreen {
     margin-bottom: 0;
 }
 
-#new-session-tools {
+#new-session-tools,
+#new-session-ds-models {
     height: 1;
     margin-top: 1;
     margin-bottom: 1;
 }
 
-#new-session-name-input {
+#new-session-deepseek-fields {
+    display: none;
+    height: auto;
+}
+
+#new-session-name-input,
+#new-session-apikey-input {
     background: #060b11;
     border: round $line;
     margin-top: 1;
     margin-bottom: 1;
 }
 
-#new-session-name-input:focus {
+#new-session-name-input:focus,
+#new-session-apikey-input:focus {
     border: round $gold;
 }
 

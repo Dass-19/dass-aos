@@ -1296,8 +1296,8 @@ def format_pulse_and_distribution(
     return t
 
 
-AGENT_COLORS = {"claude-code": "#d9b15f", "antigravity": "#8aa8cc", "tui-runner": "#9aa59c"}
-_AGENT_BADGES = {"claude-code": "CC", "antigravity": "AG", "tui-runner": "TUI"}
+AGENT_COLORS = {"claude-code": "#d9b15f", "antigravity": "#8aa8cc", "deepseek": "#38bdf8", "tui-runner": "#9aa59c"}
+_AGENT_BADGES = {"claude-code": "CC", "antigravity": "AG", "deepseek": "DS", "tui-runner": "TUI"}
 _STATUS_LOOK = {
     "pending": ("!", "bold #fbbf24"),
     "partial": ("▲", "bold #fbbf24"),

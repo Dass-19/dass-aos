@@ -471,6 +471,7 @@ class SessionController:
         self.active_proc: Optional[subprocess.Popen] = None
         self.active_session_key: Optional[str] = None
         self.named_sessions: Dict[str, AgentSessionInfo] = {}
+        self.deepseek_sessions: Dict[str, Dict[str, Any]] = {}
         self.pty_sessions: Dict[str, PtySession] = {}
         self.recently_closed_ptys: List[Tuple[str, Optional[int]]] = []
 
@@ -774,6 +775,67 @@ class SessionController:
         )
         self.named_sessions[f"{tool}:{sid}"] = sess
         return sess
+
+    def configure_deepseek_session(
+        self,
+        session_key: str,
+        *,
+        api_key: str = "",
+        model: str = "deepseek-flash",
+    ) -> Dict[str, Any]:
+        """Store DeepSeek API session state in memory only (API key is never written to disk)."""
+        from ..deepseek import DEFAULT_DEEPSEEK_MODEL, load_deepseek_config, resolve_deepseek_model
+
+        cfg = load_deepseek_config(self.project_root)
+        spec = resolve_deepseek_model(model or cfg.get("model") or DEFAULT_DEEPSEEK_MODEL)
+        key_val = (api_key or "").strip() or os.environ.get("DEEPSEEK_API_KEY", "").strip()
+        state = {
+            "api_key": key_val,
+            "model": spec.id,
+            "base_url": cfg["base_url"],
+            "messages": [],
+        }
+        self.deepseek_sessions[session_key] = state
+        return state
+
+    def run_deepseek_turn(self, session_key: str, prompt: str) -> Any:
+        """Execute one multi-turn DeepSeek Chat Completions call for a TUI session."""
+        from ..deepseek import DeepSeekClient, _record_usage_log
+        from ..rag import format_context_markdown, search_context
+
+        state = self.deepseek_sessions.get(session_key)
+        if state is None:
+            state = self.configure_deepseek_session(session_key)
+
+        messages: List[Dict[str, Any]] = state["messages"]
+        if not messages:
+            sys_parts = [
+                f"Eres un asistente técnico operando en el proyecto `{self.project_root.name}` (DASS-AOS). "
+                "Responde de forma directa y concisa."
+            ]
+            try:
+                ctx = search_context(self.project_root, query=prompt, limit=3, fast=True, max_tokens=450)
+                if ctx.results:
+                    sys_parts.append("Contexto `.aos/`:\n" + format_context_markdown(ctx))
+            except Exception:
+                pass
+            messages.append({"role": "system", "content": "\n\n".join(sys_parts)})
+
+        messages.append({"role": "user", "content": prompt})
+        client = DeepSeekClient(
+            api_key=state.get("api_key") or None,
+            base_url=state.get("base_url") or "https://api.deepseek.com",
+        )
+        try:
+            resp = client.chat(messages, model=state["model"])
+        except Exception:
+            # Roll back the unsent user turn so retries remain clean
+            if messages and messages[-1].get("role") == "user":
+                messages.pop()
+            raise
+        messages.append(resp.as_assistant_message(include_reasoning=True))
+        _record_usage_log(self.project_root, resp)
+        return resp
 
     def build_prompt_command(
         self,

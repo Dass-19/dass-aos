@@ -171,6 +171,50 @@ class TestDeepSeekAPI(unittest.TestCase):
         self.assertEqual(rc2, 0)
         self.assertEqual(json.loads(buf2.getvalue())["ANTHROPIC_BASE_URL"], DEEPSEEK_ANTHROPIC_BASE_URL)
 
+    def test_tui_controller_deepseek_session_multi_turn_and_in_memory_key(self):
+        from dass_aos.tui.controller import SessionController
+
+        ctrl = SessionController(project_root=self.temp_dir)
+        sess = ctrl.create_named_session("ds-review", tool="deepseek")
+        skey = f"{sess.tool}:{sess.session_id}"
+        state = ctrl.configure_deepseek_session(skey, api_key="sk-ui-only", model="deepseek-v4-pro")
+        self.assertEqual(state["api_key"], "sk-ui-only")
+        self.assertEqual(state["model"], "deepseek-v4-pro")
+
+        fake_raw = {
+            "id": "chatcmpl-ui-1",
+            "model": "deepseek-v4-pro",
+            "choices": [
+                {
+                    "index": 0,
+                    "finish_reason": "stop",
+                    "message": {
+                        "role": "assistant",
+                        "content": "Todo listo.",
+                        "reasoning_content": "Revisando contexto.",
+                    },
+                }
+            ],
+            "usage": {
+                "prompt_tokens": 120,
+                "completion_tokens": 30,
+                "total_tokens": 150,
+                "prompt_cache_hit_tokens": 0,
+                "prompt_cache_miss_tokens": 120,
+                "completion_tokens_details": {"reasoning_tokens": 15},
+            },
+        }
+        with mock.patch("urllib.request.urlopen", return_value=_FakeHTTPResponse(fake_raw)) as m_open:
+            resp = ctrl.run_deepseek_turn(skey, "resume el estado")
+            req = m_open.call_args[0][0]
+            self.assertEqual(req.headers["Authorization"], "Bearer sk-ui-only")
+        self.assertEqual(resp.content, "Todo listo.")
+        # History keeps system + user + assistant (with reasoning_content) for multi-turn
+        self.assertEqual(len(ctrl.deepseek_sessions[skey]["messages"]), 3)
+        self.assertEqual(ctrl.deepseek_sessions[skey]["messages"][-1]["reasoning_content"], "Revisando contexto.")
+        # API key is never written to disk
+        self.assertFalse((self.temp_dir / ".aos" / "config.json").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

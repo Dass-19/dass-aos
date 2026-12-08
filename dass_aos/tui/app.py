@@ -222,8 +222,8 @@ class ZoomScreen(ModalScreen[Optional[str]]):
                 pass
 
 
-class NewSessionScreen(ModalScreen[Optional[Tuple[str, str]]]):
-    """Compact modal to create a named agent session without overloading the prompt input."""
+class NewSessionScreen(ModalScreen[Optional[Tuple[str, str, str, str]]]):
+    """Compact modal to create a named agent session (Claude Code, Antigravity, or DeepSeek API)."""
 
     BINDINGS = [
         Binding("escape", "cancel", "Cancelar"),
@@ -231,7 +231,8 @@ class NewSessionScreen(ModalScreen[Optional[Tuple[str, str]]]):
 
     def __init__(self, default_tool: str = "claude-code", default_name: str = "") -> None:
         super().__init__()
-        self._tool = default_tool if default_tool in ("claude-code", "antigravity") else "claude-code"
+        self._tool = default_tool if default_tool in ("claude-code", "antigravity", "deepseek") else "claude-code"
+        self._ds_model = "deepseek-flash"
         self._default_name = default_name
 
     def compose(self) -> ComposeResult:
@@ -250,17 +251,35 @@ class NewSessionScreen(ModalScreen[Optional[Tuple[str, str]]]):
                     id="btn-new-tool-ag",
                     classes="view-pill -active" if self._tool == "antigravity" else "view-pill",
                 )
+                yield Button(
+                    "DS · DeepSeek API",
+                    id="btn-new-tool-ds",
+                    classes="view-pill -active" if self._tool == "deepseek" else "view-pill",
+                )
             yield Static("Nombre de la sesión:", classes="modal-label")
             yield Input(
                 value=self._default_name,
                 placeholder="ej. refactor-auth (Enter para crear)",
                 id="new-session-name-input",
             )
+            with Vertical(id="new-session-deepseek-fields"):
+                yield Static("Modelo DeepSeek:", classes="modal-label")
+                with Horizontal(id="new-session-ds-models"):
+                    yield Button("deepseek-flash", id="btn-ds-model-flash", classes="view-pill -active")
+                    yield Button("deepseek-v4-pro", id="btn-ds-model-pro", classes="view-pill")
+                yield Static("DeepSeek API Key (solo en memoria, nunca se guarda en disco):", classes="modal-label")
+                yield Input(
+                    value="",
+                    placeholder="sk-... (vacío = usa DEEPSEEK_API_KEY del entorno)",
+                    password=True,
+                    id="new-session-apikey-input",
+                )
             with Horizontal(id="new-session-actions"):
                 yield Button("Crear", id="btn-new-session-ok")
                 yield Button("Cancelar", id="btn-new-session-cancel")
 
     def on_mount(self) -> None:
+        self._sync_deepseek_fields()
         try:
             self.query_one("#new-session-name-input", Input).focus()
         except NoMatches:
@@ -269,11 +288,32 @@ class NewSessionScreen(ModalScreen[Optional[Tuple[str, str]]]):
     def action_cancel(self) -> None:
         self.dismiss(None)
 
+    def _sync_deepseek_fields(self) -> None:
+        try:
+            self.query_one("#new-session-deepseek-fields").display = self._tool == "deepseek"
+        except NoMatches:
+            pass
+
     def _select_tool(self, tool: str) -> None:
         self._tool = tool
         try:
             self.query_one("#btn-new-tool-cc", Button).set_class(tool == "claude-code", "-active")
             self.query_one("#btn-new-tool-ag", Button).set_class(tool == "antigravity", "-active")
+            self.query_one("#btn-new-tool-ds", Button).set_class(tool == "deepseek", "-active")
+        except NoMatches:
+            pass
+        self._sync_deepseek_fields()
+        if tool == "deepseek":
+            try:
+                self.query_one("#new-session-apikey-input", Input).focus()
+            except NoMatches:
+                pass
+
+    def _select_ds_model(self, model: str) -> None:
+        self._ds_model = model
+        try:
+            self.query_one("#btn-ds-model-flash", Button).set_class(model == "deepseek-flash", "-active")
+            self.query_one("#btn-ds-model-pro", Button).set_class(model == "deepseek-v4-pro", "-active")
         except NoMatches:
             pass
 
@@ -282,10 +322,20 @@ class NewSessionScreen(ModalScreen[Optional[Tuple[str, str]]]):
             name = self.query_one("#new-session-name-input", Input).value.strip()
         except NoMatches:
             name = self._default_name
-        self.dismiss((self._tool, name))
+        api_key = ""
+        if self._tool == "deepseek":
+            try:
+                api_key = self.query_one("#new-session-apikey-input", Input).value.strip()
+            except NoMatches:
+                api_key = ""
+        self.dismiss((self._tool, name, api_key, self._ds_model))
 
     @on(Input.Submitted, "#new-session-name-input")
     def handle_submit_input(self, _event: Input.Submitted) -> None:
+        self._submit()
+
+    @on(Input.Submitted, "#new-session-apikey-input")
+    def handle_submit_apikey(self, _event: Input.Submitted) -> None:
         self._submit()
 
     @on(Button.Pressed)
@@ -295,6 +345,12 @@ class NewSessionScreen(ModalScreen[Optional[Tuple[str, str]]]):
             self._select_tool("claude-code")
         elif bid == "btn-new-tool-ag":
             self._select_tool("antigravity")
+        elif bid == "btn-new-tool-ds":
+            self._select_tool("deepseek")
+        elif bid == "btn-ds-model-flash":
+            self._select_ds_model("deepseek-flash")
+        elif bid == "btn-ds-model-pro":
+            self._select_ds_model("deepseek-v4-pro")
         elif bid == "btn-new-session-ok":
             self._submit()
         elif bid == "btn-new-session-cancel":
@@ -1048,6 +1104,15 @@ class AosTuiApp(App):
             self._attach_pty_now(sess)
             return
 
+        if sess.tool == "deepseek":
+            self._set_agent_right_mode("inspector")
+            try:
+                self._main_query("#agent-prompt-input", Input).focus()
+            except NoMatches:
+                pass
+            self.notify("Sesión DeepSeek API lista — escribe tu prompt abajo", timeout=2.0)
+            return
+
         cli_info = self.controller.check_cli_availability(sess.tool)
         if not cli_info["installed"]:
             def _on_choice(choice: Optional[str]) -> None:
@@ -1273,15 +1338,37 @@ class AosTuiApp(App):
         if self.controller.tts.stop():
             self.notify("Locución de voz detenida", timeout=1.5)
 
-    def _create_named_session(self, name: str, tool: str) -> None:
+    def _create_named_session(
+        self,
+        name: str,
+        tool: str,
+        *,
+        api_key: str = "",
+        model: str = "deepseek-flash",
+    ) -> None:
+        default_prefix = "ds" if tool == "deepseek" else "herdr"
         sess = self.controller.create_named_session(
-            name.strip() or f"herdr-{len(self.controller.named_sessions) + 1}",
+            name.strip() or f"{default_prefix}-{len(self.controller.named_sessions) + 1}",
             tool=tool,
         )
         skey = f"{sess.tool}:{sess.session_id}"
+        if tool == "deepseek":
+            ds_state = self.controller.configure_deepseek_session(skey, api_key=api_key, model=model)
+            sess.meta = f"{ds_state['model']} (API)"
+            key_hint = "API key configurada en memoria" if ds_state.get("api_key") else "usando DEEPSEEK_API_KEY"
+            sess.activities.append(
+                AgentActivityItem(
+                    timestamp=time.strftime("%H:%M:%S"),
+                    agent="deepseek",
+                    kind="info",
+                    summary=f"Sesión DeepSeek ({ds_state['model']}) · {key_hint}. Escribe abajo para chatear.",
+                )
+            )
         self._sessions_by_key[skey] = sess
         self._selected_session_key = skey
         self._last_session_sig = None
+        if tool == "deepseek":
+            self._set_agent_right_mode("inspector")
         if self.snapshot is not None:
             self._update_agents_tab(self.snapshot)
         self._push_event(LiveEvent(time.strftime("%H:%M:%S"), "info", sess.tool, f"Nueva sesión creada: {sess.title}"))
@@ -1293,10 +1380,13 @@ class AosTuiApp(App):
         default_tool = selected.tool if selected is not None else "claude-code"
         default_name = f"herdr-{len(self.controller.named_sessions) + 1}"
 
-        def _on_done(result: Optional[Tuple[str, str]]) -> None:
+        def _on_done(result: Optional[Tuple[str, ...]]) -> None:
             if result is not None:
-                tool_choice, raw_name = result
-                self._create_named_session(raw_name, tool_choice)
+                tool_choice = result[0]
+                raw_name = result[1] if len(result) > 1 else ""
+                api_key = result[2] if len(result) > 2 else ""
+                model = result[3] if len(result) > 3 else "deepseek-flash"
+                self._create_named_session(raw_name, tool_choice, api_key=api_key, model=model)
 
         self.push_screen(
             NewSessionScreen(default_tool=default_tool, default_name=default_name),
@@ -1320,6 +1410,9 @@ class AosTuiApp(App):
             clean_name = raw_name.split(":", 1)[1].strip()
         elif low_raw.startswith(("cc:", "claude:")):
             tool_choice = "claude-code"
+            clean_name = raw_name.split(":", 1)[1].strip()
+        elif low_raw.startswith(("ds:", "deepseek:")):
+            tool_choice = "deepseek"
             clean_name = raw_name.split(":", 1)[1].strip()
         self._create_named_session(clean_name, tool_choice)
 
@@ -2114,7 +2207,7 @@ class AosTuiApp(App):
             right_box = self._main_query("#agents-right-box")
             summary_widget = self._main_query("#agents-session-summary", Static)
             if sess is not None:
-                tag = "CC" if sess.tool == "claude-code" else "AG"
+                tag = "CC" if sess.tool == "claude-code" else ("DS" if sess.tool == "deepseek" else "AG")
                 short_t = " ".join(sess.title.split())[:28]
                 if mode == "graph":
                     right_box.border_title = f"Workflows & Subagentes · {tag} {short_t}"
@@ -2305,14 +2398,6 @@ class AosTuiApp(App):
     @work(thread=True, exclusive=True, group="agent-prompt")
     def _session_prompt_worker(self, sess: AgentSessionInfo, prompt: str) -> None:
         skey = f"{sess.tool}:{sess.session_id}"
-        is_resume = sess.meta != "nueva (TUI)"
-        cmd = self.controller.build_prompt_command(
-            tool=sess.tool,
-            prompt=prompt,
-            session_id=sess.session_id,
-            session_name=sess.title if not is_resume else None,
-            resume=is_resume,
-        )
         now_hms = time.strftime("%H:%M:%S")
         sess.status = "running"
         sess.pending_reason = ""
@@ -2328,6 +2413,58 @@ class AosTuiApp(App):
                 pass
 
         self.call_from_thread(_on_start)
+
+        if sess.tool == "deepseek":
+            last_assistant: Optional[str] = None
+            try:
+                resp = self.controller.run_deepseek_turn(skey, prompt)
+                last_assistant = resp.content
+                sess.last_assistant_text = resp.content
+                for line in (resp.content or "(sin contenido)").splitlines():
+                    sess.activities.append(
+                        AgentActivityItem(
+                            timestamp=time.strftime("%H:%M:%S"),
+                            agent="deepseek",
+                            kind="stream",
+                            summary=line,
+                        )
+                    )
+                u = resp.usage
+                sess.activities.append(
+                    AgentActivityItem(
+                        timestamp=time.strftime("%H:%M:%S"),
+                        agent="deepseek",
+                        kind="info",
+                        summary=f"[{resp.model} · in={u.prompt_tokens} (hit={u.prompt_cache_hit_tokens}) out={u.completion_tokens} think={u.reasoning_tokens} · ~${u.estimated_cost_usd:.6f}]",
+                    )
+                )
+            except Exception as exc:
+                sess.activities.append(
+                    AgentActivityItem(
+                        timestamp=time.strftime("%H:%M:%S"),
+                        agent="deepseek",
+                        kind="error",
+                        summary=f"Error DeepSeek: {exc}",
+                    )
+                )
+            finally:
+                sess.status = "active"
+                ds_state = self.controller.deepseek_sessions.get(skey) or {}
+                sess.meta = f"{ds_state.get('model', 'deepseek-flash')} (API)"
+                sess.updated_at = time.time()
+                if last_assistant and self.controller.is_voice_enabled(skey, telemetry_voice_active=sess.voice_active) and not self.alerts.muted:
+                    self.controller.tts.speak(last_assistant)
+                self.call_from_thread(self._refresh_session_stream_view)
+            return
+
+        is_resume = sess.meta != "nueva (TUI)"
+        cmd = self.controller.build_prompt_command(
+            tool=sess.tool,
+            prompt=prompt,
+            session_id=sess.session_id,
+            session_name=sess.title if not is_resume else None,
+            resume=is_resume,
+        )
 
         env = os.environ.copy()
         env["PYTHONUTF8"] = "1"
