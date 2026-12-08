@@ -2363,6 +2363,10 @@ def _parse_claude_tokens(
 def _estimate_turn_cost_usd(model: str, in_new: int, cache_read: int, out_tok: int) -> float:
     """Estimate API-equivalent USD cost for one turn from `(model, input, cache_read, output)`."""
     m = (model or "").lower()
+    if "deepseek" in m:
+        from .deepseek import estimate_deepseek_cost_usd
+
+        return estimate_deepseek_cost_usd(m, in_new, cache_read, out_tok)
     ctx = in_new + cache_read
     if "opus" in m:
         in_r, cache_r, out_r = 15.0, 1.50, 75.0

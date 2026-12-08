@@ -7,6 +7,14 @@ from pathlib import Path
 
 from .bootstrap import init_project
 from .constants import TOOL_FILES, VERSION, configure_utf8_output
+from .deepseek import (
+    DEFAULT_DEEPSEEK_MODEL,
+    VALID_REASONING_EFFORTS,
+    run_deepseek_balance,
+    run_deepseek_chat,
+    run_deepseek_env,
+    run_deepseek_models,
+)
 from .generator import generate_client
 from .doctor import run_doctor
 from .memory import run_memory_refresh
@@ -153,6 +161,33 @@ def build_parser() -> argparse.ArgumentParser:
     risk_p = subparsers.add_parser("risk", help="Assess diff risk tier (0 / 1 / 4R) and suggested skills")
     risk_p.add_argument("--project-root", default=".", help="Project root directory (default: current directory)")
     risk_p.add_argument("--json", action="store_true", help="Machine-readable JSON output")
+
+    # 15. deepseek
+    ds_p = subparsers.add_parser("deepseek", help="Interact with the DeepSeek API (models, balance, chat, Claude Code env)")
+    ds_sub = ds_p.add_subparsers(dest="deepseek_command", required=True)
+
+    ds_models = ds_sub.add_parser("models", help="Show official DeepSeek models/pricing (or query live /models)")
+    ds_models.add_argument("--live", action="store_true", help="Query live GET https://api.deepseek.com/models")
+    ds_models.add_argument("--json", action="store_true", help="Machine-readable JSON output")
+
+    ds_bal = ds_sub.add_parser("balance", help="Query DeepSeek account balance (GET /user/balance)")
+    ds_bal.add_argument("--json", action="store_true", help="Machine-readable JSON output")
+
+    ds_env = ds_sub.add_parser("env", help="Print Anthropic-compatible env vars for Claude Code on DeepSeek")
+    ds_env.add_argument("--model", default=DEFAULT_DEEPSEEK_MODEL, help="DeepSeek model id (default: deepseek-flash)")
+    ds_env.add_argument("--json", action="store_true", help="Machine-readable JSON output")
+
+    ds_chat = ds_sub.add_parser("chat", help="Send a prompt to DeepSeek Chat Completions API")
+    ds_chat.add_argument("prompt", help="User prompt to send")
+    ds_chat.add_argument("--project-root", default=".", help="Project root directory (for .aos/config.json and RAG context)")
+    ds_chat.add_argument("--model", default=None, help="Model id (deepseek-flash | deepseek-v4-pro)")
+    ds_chat.add_argument("--system", default=None, help="Optional system instruction")
+    ds_chat.add_argument("--effort", choices=list(VALID_REASONING_EFFORTS), default=None, help="Thinking reasoning_effort")
+    ds_chat.add_argument("--no-thinking", action="store_true", help="Disable thinking mode")
+    ds_chat.add_argument("--max-tokens", type=int, default=None, help="Maximum output tokens (up to 393216)")
+    ds_chat.add_argument("--with-context", action="store_true", help="Inject relevant .aos/ RAG context automatically")
+    ds_chat.add_argument("--show-reasoning", action="store_true", help="Print reasoning_content before final answer")
+    ds_chat.add_argument("--json", action="store_true", help="Machine-readable JSON output")
 
     return parser
 
@@ -331,6 +366,28 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "risk":
             root = Path(args.project_root).resolve()
             return run_risk(root, as_json=args.json)
+
+        elif args.command == "deepseek":
+            if args.deepseek_command == "models":
+                return run_deepseek_models(live=args.live, as_json=args.json)
+            if args.deepseek_command == "balance":
+                return run_deepseek_balance(as_json=args.json)
+            if args.deepseek_command == "env":
+                return run_deepseek_env(model=args.model, as_json=args.json)
+            if args.deepseek_command == "chat":
+                root = Path(args.project_root).resolve()
+                return run_deepseek_chat(
+                    root,
+                    args.prompt,
+                    model=args.model,
+                    system=args.system,
+                    thinking=False if args.no_thinking else None,
+                    reasoning_effort=args.effort,
+                    max_tokens=args.max_tokens,
+                    with_context=args.with_context,
+                    show_reasoning=args.show_reasoning,
+                    as_json=args.json,
+                )
 
     except Exception as exc:
         print(f"[aos ERROR]: {exc}", file=sys.stderr)
