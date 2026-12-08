@@ -31,3 +31,4 @@ Responde al orquestador en **caveman estricto** (bullets telegráficos, cero pro
 2. **Diff conceptual**: `antes -> después` en 1 línea por abstracción.
 3. **Gates**: `comando -> resultado`.
 4. **Veredicto**: estado del plan.
+- **Límite de brevedad**: ≤15 líneas en reportes al orquestador (`archivo:línea | cambio | resultado | veredicto`).

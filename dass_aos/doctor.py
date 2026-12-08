@@ -39,8 +39,9 @@ from .ui import (
 )
 
 # Always-on prose competes with the agent's output budget; Antigravity caps its rules at 20k tokens.
-ALWAYS_ON_WARN_CHARS = 12_000
+ALWAYS_ON_WARN_CHARS = 8_000
 ALWAYS_ON_ERROR_CHARS = 20_000
+SKILL_LARGE_BYTES = 8_192
 CHARS_PER_TOKEN = 4
 VALID_COSTS = {"always-on", "on-demand", "enforced", "delegated"}
 
@@ -78,6 +79,18 @@ def check_skill_frontmatter(project_root: Path) -> List[Finding]:
             out.append(Finding("warn", path.name, "sin `cost:` (always-on | on-demand | enforced | delegated)"))
         elif cost not in VALID_COSTS:
             out.append(Finding("error", path.name, f"`cost: {cost}` no es válido; usa {', '.join(sorted(VALID_COSTS))}"))
+        try:
+            size = path.stat().st_size
+            if size > SKILL_LARGE_BYTES:
+                out.append(
+                    Finding(
+                        "info",
+                        path.name,
+                        f"skill extensa ({size} bytes, ~{size // CHARS_PER_TOKEN} tokens al cargarse; cost: {cost or '?'})",
+                    )
+                )
+        except OSError:
+            pass
     return out
 
 
@@ -133,21 +146,24 @@ def check_always_on_budget(project_root: Path) -> List[Finding]:
     out: List[Finding] = []
     for tool in configured_tools(project_root):
         filename = TOOL_FILES[tool]
-        if not (project_root / filename).exists():
+        target = project_root / filename
+        if not target.exists():
             continue
         try:
             chars = len(build_managed_block(filename, project_root))
-        except ValueError as exc:
+            total_chars = len(target.read_text(encoding="utf-8", errors="replace"))
+        except (ValueError, OSError) as exc:
             out.append(Finding("error", filename, f"no se pudo construir el bloque gestionado: {exc}"))
             continue
-        tokens = chars // CHARS_PER_TOKEN
-        if chars > ALWAYS_ON_ERROR_CHARS:
+        tokens = total_chars // CHARS_PER_TOKEN
+        managed_tokens = chars // CHARS_PER_TOKEN
+        if total_chars > ALWAYS_ON_ERROR_CHARS:
             level, note = "error", "por encima del límite de reglas de Antigravity (20k tokens)"
-        elif chars > ALWAYS_ON_WARN_CHARS:
-            level, note = "warn", "conviene mover detalle a una skill (on-demand)"
+        elif total_chars > ALWAYS_ON_WARN_CHARS:
+            level, note = "warn", "conviene mover detalle a una skill (on-demand) o activar `harness_profile: minimal`"
         else:
-            continue
-        out.append(Finding(level, filename, f"bloque gestionado: {chars} caracteres (~{tokens} tokens) — {note}"))
+            level, note = "info", f"bloque managed ~{managed_tokens} tok"
+        out.append(Finding(level, filename, f"always-on: {total_chars} chars (~{tokens} tokens) — {note}"))
     return out
 
 
@@ -196,6 +212,36 @@ def check_deny_paths(project_root: Path) -> List[Finding]:
     return []
 
 
+def check_contracts(project_root: Path) -> List[Finding]:
+    """Validate syntax of JSON contracts and flag empty contract files under `.aos/contracts/`."""
+    out: List[Finding] = []
+    contracts_dir = project_root / AOS_DIR_NAME / "contracts"
+    if not contracts_dir.exists():
+        return out
+    for sub in ("http", "events", "schemas"):
+        d = contracts_dir / sub
+        if not d.exists():
+            continue
+        for path in sorted(d.iterdir()):
+            if not path.is_file() or path.name.lower() == "readme.md" or path.name == ".gitkeep":
+                continue
+            rel = f".aos/contracts/{sub}/{path.name}"
+            try:
+                raw = path.read_text(encoding="utf-8")
+            except OSError as exc:
+                out.append(Finding("error", rel, f"no se pudo leer el contrato: {exc}"))
+                continue
+            if not raw.strip():
+                out.append(Finding("warn", rel, "contrato vacío"))
+                continue
+            if path.suffix.lower() == ".json":
+                try:
+                    json.loads(raw)
+                except ValueError as exc:
+                    out.append(Finding("error", rel, f"JSON inválido: {exc}"))
+    return out
+
+
 CHECKS = (
     check_skill_frontmatter,
     check_agent_frontmatter,
@@ -205,6 +251,7 @@ CHECKS = (
     check_tools_allowed,
     check_native_status,
     check_specs,
+    check_contracts,
     check_deny_paths,
     check_dependencies,
 )

@@ -32,3 +32,4 @@ Antes de proponer nueva arquitectura, abstracción o dependencia, recorre en ord
 
 ## Protocolo de reporte al orquestador (caveman estricto)
 Cuando operes como subagente reportando al orquestador, usa **caveman estricto**: bullets telegráficos con `archivo:línea`, decisión/contrato, comandos ejecutados + resultado y veredicto; cero prosa de relleno (Nota: los ADRs, PRDs, TRDs, planes y contratos que escribas en `.aos/` conservan su formato íntegro).
+- **Límite de brevedad**: ≤15 líneas en reportes al orquestador (`archivo:línea | cambio | resultado | veredicto`).

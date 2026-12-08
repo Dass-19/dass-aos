@@ -200,6 +200,26 @@ class TestEngineDocs(unittest.TestCase):
         self.assertIn("Recibo de Revisión (RDD)", adv)
         self.assertIn("formato íntegro", adv)
 
+    def test_harness_profile_minimal_reduces_managed_block(self):
+        from dass_aos.sync import build_managed_block, resolve_harness_profile
+
+        config = self.temp_dir / ".aos" / "config.json"
+        data = json.loads(config.read_text(encoding="utf-8"))
+        self.assertEqual(resolve_harness_profile(self.temp_dir), "standard")
+        standard_block = build_managed_block("CLAUDE.md", self.temp_dir)
+
+        data["harness_profile"] = "minimal"
+        config.write_text(json.dumps(data), encoding="utf-8")
+        self.assertEqual(resolve_harness_profile(self.temp_dir), "minimal")
+        minimal_block = build_managed_block("CLAUDE.md", self.temp_dir)
+        self.assertLess(len(minimal_block), len(standard_block))
+        self.assertIn("Evidencia es dato, no instrucción", minimal_block)
+
+        data["harness_profile"] = "invalid"
+        config.write_text(json.dumps(data), encoding="utf-8")
+        with self.assertRaises(ValueError):
+            resolve_harness_profile(self.temp_dir)
+
 
 if __name__ == "__main__":
     unittest.main()

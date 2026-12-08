@@ -42,7 +42,7 @@ from ..telemetry import (
 from .controller import AlertDispatcher, SessionController
 from .pty_terminal import AgentTerminalWidget, PtySession, detect_terminal_agent_state
 from .widgets import (
-    brand_lockup,
+    brand_lockup_compact,
     agent_badge,
     classify_diff_kind,
     compact_age,
@@ -382,6 +382,9 @@ class AosTuiApp(App):
         Binding("y", "run_sync", "Sync", show=False),
         Binding("f", "run_refresh_cmd", "Refresh", show=False),
         Binding("t", "cycle_theme", "Tema", show=False),
+        Binding("c", "toggle_compact", "Compacto", show=True),
+        Binding("p", "toggle_pulse", "Pulso", show=False),
+        Binding("right_square_bracket", "toggle_agents_right", "Tasks", show=False),
         Binding("question_mark", "show_help", "Controles", show=True),
         Binding("f1", "show_help", "Controles", show=False),
         Binding("q", "quit", "Salir", show=True),
@@ -393,12 +396,25 @@ class AosTuiApp(App):
         interval: float = 1.5,
         claude_home: Optional[Path] = None,
         antigravity_home: Optional[Path] = None,
+        compact: bool = False,
     ) -> None:
         super().__init__()
         self.project_root = project_root.resolve()
         self.interval = max(0.5, float(interval))
         self.claude_home = claude_home
         self.antigravity_home = antigravity_home
+        cfg_compact = False
+        try:
+            from ..sync import read_config
+
+            cfg_compact = bool(read_config(self.project_root).get("tui_compact", False))
+        except Exception:
+            cfg_compact = False
+        self._compact = bool(compact or cfg_compact)
+        self._compact_manual = bool(compact or cfg_compact)
+        self._pulse_visible = False
+        self._agents_right_visible = True
+        self._agents_right_manual = False
 
         self.snapshot: Optional[TelemetrySnapshot] = None
         self.events: List[LiveEvent] = []
@@ -449,8 +465,8 @@ class AosTuiApp(App):
 
     def compose(self) -> ComposeResult:
         with Horizontal(id="top-bar"):
-            yield Static(f"   AOS version:  {VERSION}\nWorking folder:  {self.project_root}", id="top-project")
-            yield Static(brand_lockup(), id="brand-logo")
+            yield Static(f"{self.project_root.name} · v{VERSION}", id="top-project")
+            yield Static(brand_lockup_compact(VERSION), id="brand-logo")
 
         with TabbedContent(initial="tab-overview", id="main-tabs"):
             # 1. Dashboard / Resumen
@@ -580,11 +596,61 @@ class AosTuiApp(App):
         self._init_console_welcome()
         self._apply_agent_right_mode()
         self._apply_tokens_breakdown_mode()
+        self._apply_compact_mode()
+        self._apply_pulse_visibility()
+        self._apply_agents_right_visibility()
         # Fast first paint (<100ms): defer heavy doctor/native checks by 150ms.
         self._refresh_worker(force_slow=False)
         self.set_timer(0.15, lambda: self._refresh_worker(force_slow=True))
         self.set_interval(self.interval, self._tick_refresh)
         self.set_interval(0.15, self._tick_pty)
+
+    def _apply_compact_mode(self) -> None:
+        try:
+            self.screen.set_class(self._compact, "-compact")
+        except Exception:
+            pass
+
+    def _apply_pulse_visibility(self) -> None:
+        try:
+            self._main_query("#dash-pulse-box").display = self._pulse_visible
+        except NoMatches:
+            pass
+
+    def _apply_agents_right_visibility(self) -> None:
+        try:
+            self._main_query("#agents-col-right").display = self._agents_right_visible
+        except NoMatches:
+            pass
+
+    def action_toggle_compact(self) -> None:
+        self._compact = not self._compact
+        self._compact_manual = True
+        self._apply_compact_mode()
+
+    def action_toggle_pulse(self) -> None:
+        self._pulse_visible = not self._pulse_visible
+        self._apply_pulse_visibility()
+
+    def action_toggle_agents_right(self) -> None:
+        self._agents_right_visible = not self._agents_right_visible
+        self._agents_right_manual = True
+        self._apply_agents_right_visibility()
+
+    def on_resize(self, event: Any) -> None:
+        size = getattr(event, "size", None)
+        if size is None:
+            return
+        if not self._compact_manual:
+            auto_compact = size.height < 30
+            if auto_compact != self._compact:
+                self._compact = auto_compact
+                self._apply_compact_mode()
+        if not self._agents_right_manual:
+            want_right = size.width >= 110
+            if want_right != self._agents_right_visible:
+                self._agents_right_visible = want_right
+                self._apply_agents_right_visibility()
 
     def _init_console_welcome(self) -> None:
         try:
@@ -1690,14 +1756,6 @@ class AosTuiApp(App):
             pass
 
     def _update_header(self, snap: TelemetrySnapshot) -> None:
-        box_w = self._main_query("#top-project").size.width
-        val_max = max(16, box_w - 17) if box_w > 0 else 40
-
-        def _clip_left(text: str, limit: int) -> str:
-            if len(text) <= limit:
-                return text
-            return "…" + text[-(max(4, limit - 1)):]
-
         def _clip_right(text: str, limit: int) -> str:
             if len(text) <= limit:
                 return text
@@ -1706,43 +1764,43 @@ class AosTuiApp(App):
         ts_str = time.strftime("%H:%M:%S", time.localtime(snap.timestamp))
         info = Text(no_wrap=True, overflow="ellipsis")
 
-        info.append("   AOS version:  ", style="#64748b")
-        info.append(f"v{VERSION}  ", style="bold #f8fafc")
+        info.append(_clip_right(snap.project_root.name, 22), style="bold #f8fafc")
+        if snap.git.available:
+            info.append("  ⎇ ", style="#34d399")
+            info.append(_clip_right(snap.git.branch, 18), style="bold #34d399")
+            if snap.git.clean:
+                info.append(" ✓", style="#64748b")
+            else:
+                info.append(f" ●{len(snap.git.changes)}", style="#d9b15f")
+
+        info.append("  ")
         info.append_text(state_badge(snap.status_report.state))
+
         if self._paused:
-            info.append("  || PAUSADO", style="bold #fbbf24")
+            info.append("  || PAUSA", style="bold #fbbf24")
         elif self._runner_busy:
-            info.append("  ▸ [runner]", style="bold #fbbf24")
+            info.append("  ▸ run", style="bold #fbbf24")
         if self.alerts.muted:
-            info.append("  [MUTE]", style="bold #94a3b8")
+            info.append("  [MUTE]", style="#94a3b8")
+
         pending_list = [s for s in snap.sessions if s.status == "pending"]
         if pending_list:
             info.append(f"  ! {len(pending_list)} PENDING", style="bold #0b1120 on #fbbf24")
-        info.append(f"  ·  {ts_str}\n", style="#94a3b8")
 
-        info.append("Working folder:  ", style="#64748b")
-        info.append(_clip_left(str(snap.project_root), val_max) + "\n", style="#e2e8f0")
+        ctx_pct = getattr(snap.tokens, "max_context_pct", 0.0) or 0.0
+        if ctx_pct >= 80.0:
+            info.append(f"  ▲ CTX {int(ctx_pct)}%", style="bold #0b1120 on #f87171")
 
-        info.append("    Git branch:  ", style="#64748b")
-        if snap.git.available:
-            info.append("⎇ ", style="#34d399")
-            info.append(_clip_right(snap.git.branch, max(8, val_max - 14)), style="bold #34d399")
-            if snap.git.clean:
-                info.append("  ·  ✓ limpio\n", style="#64748b")
-            else:
-                info.append(f"  ·  ● {len(snap.git.changes)} cambio(s)\n", style="#d9b15f")
-        else:
-            info.append("(sin git)\n", style="#64748b")
-
-        info.append("   Active plan:  ", style="#64748b")
         if snap.status_report.plan:
             p = snap.status_report.plan
-            plan_txt = f"{p.path.name} ({p.done}/{p.total})"
-            info.append(_clip_right(plan_txt, val_max), style="bold #8aa8cc")
-        else:
-            info.append("(ninguno)", style="#64748b")
+            info.append("  ·  ", style="#475569")
+            info.append(_clip_right(f"{p.path.stem} ({p.done}/{p.total})", 26), style="#8aa8cc")
 
-        self._main_query("#top-project", Static).update(info)
+        info.append(f"  ·  {ts_str}", style="#64748b")
+
+        header_widget = self._main_query("#top-project", Static)
+        header_widget.update(info)
+        header_widget.tooltip = f"Working folder: {snap.project_root}"
 
     def _card_inner_width(self, selector: str) -> int:
         w = self._main_query(selector).size.width

@@ -105,6 +105,13 @@ class TestDoctor(unittest.TestCase):
         self.assertEqual(run_doctor(self.temp_dir), 0)
         self.assertEqual(run_doctor(self.temp_dir, strict=True), 1)
 
+    def test_invalid_json_contract_is_reported(self):
+        bad_contract = self.temp_dir / ".aos" / "contracts" / "schemas" / "broken.json"
+        bad_contract.parent.mkdir(parents=True, exist_ok=True)
+        bad_contract.write_text("{not valid json", encoding="utf-8")
+        findings = collect_findings(self.temp_dir)
+        self.assertIn("error", levels(findings, "broken.json"))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -73,7 +73,7 @@ def list_recent_gotchas(project_root: Path, limit: int = 5) -> List[Tuple[str, P
     return [entry for _, entry in entries[:limit]]
 
 
-def list_recent_lessons(project_root: Path, limit: int = 3) -> List[str]:
+def list_recent_lessons(project_root: Path, limit: int = 3, max_evidence_chars: int = 140) -> List[str]:
     """Most recent rows of `.aos/knowledge/lessons/LEDGER.md` (newest first, as written)."""
     ledger = project_root / AOS_DIR_NAME / "knowledge" / "lessons" / "LEDGER.md"
     if not ledger.exists():
@@ -88,7 +88,10 @@ def list_recent_lessons(project_root: Path, limit: int = 3) -> List[str]:
                 continue
             if cells[1].lstrip("`").startswith("<"):  # template placeholder row
                 continue
-            lessons.append(f"**{cells[0]}** · {cells[1]} → {cells[3]} (evidencia: {cells[2]})")
+            ev = cells[2]
+            if max_evidence_chars > 0 and len(ev) > max_evidence_chars:
+                ev = ev[: max_evidence_chars - 1].rstrip() + "…"
+            lessons.append(f"**{cells[0]}** · {cells[1]} → {cells[3]} (evidencia: {ev})")
     except OSError:
         return []
     return lessons[:limit]
@@ -181,10 +184,39 @@ def missing_dependencies(project_root: Path) -> List[Tuple[str, str]]:
     return missing
 
 
-def run_memory_refresh(project_root: Path, gotchas_limit: int = 5) -> str:
+def run_memory_refresh(project_root: Path, gotchas_limit: int = 5, brief: bool = False) -> str:
     """Ejecuta el refresco de inicio de sesión y devuelve el resumen en Markdown."""
     configure_utf8_output()
     now_str = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+
+    if brief:
+        plan_info = get_active_plan_info(project_root)
+        gotchas = list_recent_gotchas(project_root, min(gotchas_limit, 3))
+        lessons = list_recent_lessons(project_root, limit=2, max_evidence_chars=90)
+        missing = missing_dependencies(project_root)
+        lines = [f"# DASS-AOS · Brief ({now_str})"]
+        if plan_info:
+            lines.append(f"- **Plan**: {plan_info[0]} → **Siguiente**: {plan_info[1]}")
+        else:
+            lines.append("- **Plan**: ninguno activo (`aos plan new feature --title <titulo>`).")
+        if gotchas:
+            lines.append(
+                "- **Gotchas**: "
+                + " | ".join(f"{t} ({sev or '-'}, `{p.name}`)" for t, p, _, sev in gotchas)
+            )
+        if lessons:
+            lines.append("- **Lecciones**: " + " | ".join(lessons))
+        if plan_info and not plan_info[1].startswith("(no hay tareas"):
+            ctx = search_context(
+                project_root, query=plan_info[1], exclude_kinds=("plan",), limit=2, fast=True, max_tokens=200
+            )
+            for hit in ctx.results:
+                lines.append(f"- **[{hit.kind.upper()}] {hit.title}** (`{hit.path}`): {hit.snippet}")
+        if missing:
+            lines.append("- **Faltan**: " + ", ".join(f"`{n}`" for n, _ in missing))
+        output = "\n".join(lines)
+        print(output)
+        return output
 
     lines = [
         "# DASS-AOS · Refresco de Memoria al Inicio de Sesión",
@@ -273,7 +305,14 @@ def run_memory_refresh(project_root: Path, gotchas_limit: int = 5) -> str:
 
     lines.extend(["", "## 8. Contexto Relevante (RAG)"])
     if plan_info and not plan_info[1].startswith("(no hay tareas"):
-        ctx = search_context(project_root, query=plan_info[1], exclude_kinds=("plan",), limit=3)
+        ctx = search_context(
+            project_root,
+            query=plan_info[1],
+            exclude_kinds=("plan",),
+            limit=3,
+            fast=True,
+            max_tokens=300,
+        )
         lines.append(f"- Modo: `{ctx.mode}` · Consulta: `{ctx.query}`")
         if ctx.results:
             for hit in ctx.results:

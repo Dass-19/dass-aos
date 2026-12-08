@@ -18,7 +18,7 @@ def _import_textual() -> Tuple[type, ...]:
     return (App,)
 
 
-def run_tui(project_root: Path, interval: float = 1.5) -> int:
+def run_tui(project_root: Path, interval: float = 1.5, compact: bool = False) -> int:
     """Launch the interactive DASS-AOS TUI dashboard."""
     try:
         _import_textual()
@@ -33,7 +33,7 @@ def run_tui(project_root: Path, interval: float = 1.5) -> int:
 
     from .app import AosTuiApp
 
-    app = AosTuiApp(project_root=project_root.resolve(), interval=max(0.5, float(interval)))
+    app = AosTuiApp(project_root=project_root.resolve(), interval=max(0.5, float(interval)), compact=compact)
     app.run()
     return 0
 

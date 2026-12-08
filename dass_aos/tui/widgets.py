@@ -127,6 +127,17 @@ def brand_lockup() -> Text:
     return t
 
 
+def brand_lockup_compact(version: str = "") -> Text:
+    """Single-line compact lockup preserving the four signature DASS-AOS bar hues."""
+    t = Text(no_wrap=True)
+    for color in _BAR_COLORS:
+        t.append("▇", style=color)
+    t.append(" DASS·AOS", style="bold #f8fafc")
+    if version:
+        t.append(f" v{version}", style="#64748b")
+    return t
+
+
 def state_badge(state: str) -> Text:
     """Styled status pill for the top header and KPI cards."""
     styles = {

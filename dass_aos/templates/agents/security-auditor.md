@@ -22,3 +22,4 @@ Responde al orquestador en **caveman estricto** (bullets telegráficos con `arch
 - **Veredicto**: `SEGURO` | `BLOQUEADO` (`<n>` hallazgos).
 - **Scans**: `<comando>` -> `<resultado>`.
 - **Hallazgos**: `severidad` · `archivo:línea` · `regla/CWE` · `escenario -> impacto` · `mitigación`.
+- **Límite de brevedad**: ≤15 líneas en reportes al orquestador (`archivo:línea | cambio | resultado | veredicto`).

@@ -3566,13 +3566,26 @@ def collect_telemetry(
         missing_deps = prev_snapshot.missing_deps if prev_snapshot is not None else []
         status_report = build_report(root, findings=doctor_findings)
 
-    if include_git or prev_snapshot is None:
-        git_snap = _collect_git_snapshot(root)
-    else:
-        git_snap = prev_snapshot.git
+    from concurrent.futures import ThreadPoolExecutor
 
-    token_acc: Optional[List[Tuple[SessionTokenSummary, Dict[str, TokenConsumer]]]] = [] if include_tokens else None
-    sessions = _collect_claude_sessions(root, c_home, token_acc=token_acc) + _collect_antigravity_sessions(root, a_home, token_acc=token_acc)
+    c_tok: Optional[List[Tuple[SessionTokenSummary, Dict[str, TokenConsumer]]]] = [] if include_tokens else None
+    a_tok: Optional[List[Tuple[SessionTokenSummary, Dict[str, TokenConsumer]]]] = [] if include_tokens else None
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        git_fut = (
+            pool.submit(_collect_git_snapshot, root)
+            if (include_git or prev_snapshot is None)
+            else None
+        )
+        claude_fut = pool.submit(_collect_claude_sessions, root, c_home, token_acc=c_tok)
+        agy_fut = pool.submit(_collect_antigravity_sessions, root, a_home, token_acc=a_tok)
+
+        git_snap = git_fut.result() if git_fut is not None else prev_snapshot.git
+        sessions = claude_fut.result() + agy_fut.result()
+
+    token_acc: Optional[List[Tuple[SessionTokenSummary, Dict[str, TokenConsumer]]]] = (
+        (c_tok or []) + (a_tok or []) if include_tokens else None
+    )
     sessions.sort(key=lambda s: s.updated_at, reverse=True)
     all_tasks = [task for sess in sessions for task in sess.tasks]
     all_tasks.sort(key=_task_priority_sort_key)

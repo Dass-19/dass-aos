@@ -381,13 +381,14 @@ def index_knowledge(
     reindex: bool = False,
     embedder: Optional[Embedder] = None,
     sqlite_vec_mod: Optional[Any] = None,
+    fast: bool = False,
 ) -> Tuple[int, int, str]:
     """Incrementally index `.aos/` knowledge into `.aos/.cache/context.db`.
 
     Returns `(indexed_files, reindexed_files, mode)`.
     """
     db_path = project_root / AOS_DIR_NAME / ".cache" / "context.db"
-    if embedder is None and sqlite_vec_mod is None:
+    if not fast and embedder is None and sqlite_vec_mod is None:
         embedder, sqlite_vec_mod = load_optional_rag_backend()
 
     has_vec = embedder is not None and sqlite_vec_mod is not None
@@ -476,24 +477,93 @@ def index_knowledge(
         conn.close()
 
 
+_STOPWORDS = frozenset({
+    "el", "la", "los", "las", "un", "una", "unos", "unas", "de", "del", "en", "con",
+    "por", "para", "sin", "sobre", "entre", "que", "como", "cuando", "donde", "este",
+    "esta", "estos", "estas", "ese", "esa", "pero", "mas", "más", "muy", "todo", "toda",
+    "the", "and", "for", "with", "from", "this", "that", "these", "those", "are", "was",
+    "were", "have", "has", "had", "not", "but", "you", "your", "all", "can", "our",
+    "into", "more", "out", "use", "using", "only", "when", "what", "which", "will",
+})
+
+_KIND_BOOST = {
+    "gotcha": 1.25,
+    "lesson": 1.15,
+    "decision": 1.10,
+    "spec": 1.00,
+    "contract": 0.95,
+    "plan": 0.85,
+}
+
+
 def _fts_query(query: str) -> str:
     tokens = re.findall(r"[\w]+", query, re.UNICODE)
     if not tokens:
         return ""
-    return " OR ".join(f'"{t}"' for t in tokens[:24])
+    filtered = [t for t in tokens if len(t) >= 2 and t.lower() not in _STOPWORDS]
+    chosen = filtered or tokens
+    return " OR ".join(f'"{t}"' for t in chosen[:24])
 
 
-def _metadata_factor(kind: str, status: str, severity: str) -> float:
+def _metadata_factor(kind: str, status: str, severity: str, doc_path: str = "") -> float:
+    if "/archive/" in doc_path.replace("\\", "/"):
+        return 0.45
     if status in CLOSED_STATUSES:
         return 0.65
+    base = _KIND_BOOST.get(kind, 1.0)
     if kind == "gotcha":
-        return SEVERITY_BOOST.get(severity, 1.0)
-    return 1.0
+        return base * SEVERITY_BOOST.get(severity, 1.0)
+    return base
 
 
 def _make_snippet(text: str, max_len: int = 220) -> str:
     compact = " ".join(text.split())
     return compact if len(compact) <= max_len else compact[: max_len - 3].rstrip() + "..."
+
+
+def _rag_mode_from_config(project_root: Path) -> str:
+    cfg = project_root / AOS_DIR_NAME / "config.json"
+    if not cfg.exists():
+        return "hybrid"
+    try:
+        data = json.loads(cfg.read_text(encoding="utf-8-sig"))
+        mode = data.get("rag_mode")
+        if mode in ("fts", "lexical", "hybrid"):
+            return str(mode)
+    except (OSError, ValueError):
+        pass
+    return "hybrid"
+
+
+def _apply_token_budget(hits: List[SearchHit], max_tokens: Optional[int]) -> List[SearchHit]:
+    """Enforce a hard approximate token ceiling (~4 chars/token) across returned hits."""
+    if not max_tokens or max_tokens <= 0 or not hits:
+        return hits
+    max_chars = max_tokens * 4
+    used = 0
+    out: List[SearchHit] = []
+    for hit in hits:
+        overhead = len(hit.title) + len(hit.section) + len(hit.path) + 28
+        cost = overhead + len(hit.snippet)
+        if out and used + cost > max_chars:
+            remaining = max_chars - used - overhead
+            if remaining >= 60:
+                out.append(
+                    SearchHit(
+                        kind=hit.kind,
+                        path=hit.path,
+                        title=hit.title,
+                        section=hit.section,
+                        status=hit.status,
+                        severity=hit.severity,
+                        score=hit.score,
+                        snippet=_make_snippet(hit.snippet, max_len=remaining),
+                    )
+                )
+            break
+        out.append(hit)
+        used += cost
+    return out
 
 
 def resolve_default_query(project_root: Path) -> str:
@@ -517,16 +587,20 @@ def search_context(
     exclude_kinds: Optional[Sequence[str]] = None,
     limit: int = 5,
     reindex: bool = False,
+    fast: bool = False,
+    max_tokens: Optional[int] = None,
+    max_per_doc: int = 2,
     embedder: Optional[Embedder] = None,
     sqlite_vec_mod: Optional[Any] = None,
 ) -> ContextResponse:
     """Index incrementally and retrieve top matching `.aos/` chunks."""
     resolved_query = (query or "").strip() or resolve_default_query(project_root)
-    if embedder is None and sqlite_vec_mod is None:
+    use_fts_only = fast or _rag_mode_from_config(project_root) in ("fts", "lexical") or not resolved_query
+    if embedder is None and sqlite_vec_mod is None and not use_fts_only:
         embedder, sqlite_vec_mod = load_optional_rag_backend()
 
     indexed, reindexed, mode = index_knowledge(
-        project_root, reindex=reindex, embedder=embedder, sqlite_vec_mod=sqlite_vec_mod
+        project_root, reindex=reindex, embedder=embedder, sqlite_vec_mod=sqlite_vec_mod, fast=use_fts_only
     )
     if not resolved_query:
         return ContextResponse(
@@ -539,7 +613,8 @@ def search_context(
         )
 
     db_path = project_root / AOS_DIR_NAME / ".cache" / "context.db"
-    has_vec = mode == "hybrid"
+    has_vec = mode == "hybrid" and not use_fts_only
+    excluded = sorted(set(exclude_kinds or ()))
     conn = _connect(db_path, sqlite_vec_mod if has_vec else None)
     try:
         fts_q = _fts_query(resolved_query)
@@ -555,6 +630,10 @@ def search_context(
             if kind:
                 sql += "AND documents.kind = ? "
                 params.append(kind)
+            if excluded:
+                ex_ph = ",".join("?" for _ in excluded)
+                sql += f"AND documents.kind NOT IN ({ex_ph}) "
+                params.extend(excluded)
             sql += "ORDER BY rank_score LIMIT ?"
             params.append(max(limit * 4, 20))
             for idx, row in enumerate(conn.execute(sql, params).fetchall(), start=1):
@@ -575,6 +654,10 @@ def search_context(
                 if kind:
                     vec_sql += "AND d.kind = ? "
                     v_params.append(kind)
+                if excluded:
+                    ex_ph = ",".join("?" for _ in excluded)
+                    vec_sql += f"AND d.kind NOT IN ({ex_ph}) "
+                    v_params.extend(excluded)
                 vec_sql += "ORDER BY v.distance"
                 for idx, row in enumerate(conn.execute(vec_sql, v_params).fetchall(), start=1):
                     vec_ranks[int(row["chunk_id"])] = idx
@@ -590,7 +673,7 @@ def search_context(
                 note="Sin coincidencias para la consulta.",
             )
 
-        excluded = set(exclude_kinds or ())
+        excluded_set = set(excluded)
         placeholders = ",".join("?" for _ in candidate_ids)
         rows = conn.execute(
             f"""
@@ -605,7 +688,7 @@ def search_context(
 
         hits: List[SearchHit] = []
         for row in rows:
-            if row["kind"] in excluded:
+            if row["kind"] in excluded_set:
                 continue
             cid = int(row["id"])
             rrf = 0.0
@@ -613,7 +696,7 @@ def search_context(
                 rrf += 1.0 / (RRF_K + fts_ranks[cid])
             if cid in vec_ranks:
                 rrf += 1.0 / (RRF_K + vec_ranks[cid])
-            factor = _metadata_factor(row["kind"], row["status"], row["severity"])
+            factor = _metadata_factor(row["kind"], row["status"], row["severity"], row["doc_path"])
             hits.append(
                 SearchHit(
                     kind=row["kind"],
@@ -627,18 +710,35 @@ def search_context(
                 )
             )
         hits.sort(key=lambda h: h.score, reverse=True)
+        # Deduplicate per document and drop low-signal tail (<35% of top score)
+        if hits:
+            min_score = hits[0].score * 0.35
+            per_doc: Dict[str, int] = {}
+            pruned: List[SearchHit] = []
+            for h in hits:
+                if pruned and h.score < min_score:
+                    continue
+                count = per_doc.get(h.path, 0)
+                if max_per_doc > 0 and count >= max_per_doc:
+                    continue
+                per_doc[h.path] = count + 1
+                pruned.append(h)
+                if len(pruned) >= limit:
+                    break
+            hits = pruned
+        hits = _apply_token_budget(hits, max_tokens)
         return ContextResponse(
             query=resolved_query,
             mode=mode,
             indexed_files=indexed,
             reindexed_files=reindexed,
-            results=hits[:limit],
+            results=hits,
         )
     finally:
         conn.close()
 
 
-def format_context_markdown(resp: ContextResponse) -> str:
+def format_context_markdown(resp: ContextResponse, verbose: bool = False) -> str:
     """Format `ContextResponse` as concise Markdown for terminal or agent injection."""
     lines = [
         f"# DASS-AOS · Contexto ({resp.mode})",
@@ -658,7 +758,8 @@ def format_context_markdown(resp: ContextResponse) -> str:
         if hit.status:
             meta_bits.append(hit.status)
         badge = " · ".join(meta_bits)
-        lines.append(f"- **[{badge}] {hit.title}** › _{hit.section}_ (`{hit.path}`, score={hit.score:.4f})")
+        score_txt = f", score={hit.score:.4f}" if verbose else ""
+        lines.append(f"- **[{badge}] {hit.title}** › _{hit.section}_ (`{hit.path}`{score_txt})")
         lines.append(f"  > {hit.snippet}")
     return "\n".join(lines)
 
@@ -670,6 +771,9 @@ def run_context(
     kind: Optional[str] = None,
     limit: int = 5,
     reindex: bool = False,
+    fast: bool = False,
+    max_tokens: Optional[int] = None,
+    verbose: bool = False,
     as_json: bool = False,
     embedder_factory: Optional[Callable[[], Tuple[Optional[Embedder], Optional[Any]]]] = None,
 ) -> ContextResponse:
@@ -681,11 +785,13 @@ def run_context(
         kind=kind,
         limit=limit,
         reindex=reindex,
+        fast=fast,
+        max_tokens=max_tokens,
         embedder=embedder,
         sqlite_vec_mod=vec_mod,
     )
     if as_json:
         print(json.dumps(resp.to_dict(), ensure_ascii=False, indent=2))
     else:
-        print(format_context_markdown(resp))
+        print(format_context_markdown(resp, verbose=verbose))
     return resp

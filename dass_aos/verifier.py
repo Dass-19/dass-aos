@@ -76,6 +76,7 @@ def run_verification(
     project_root: Path,
     check_type: str = "all",
     strict: bool = False,
+    compact: bool = False,
 ) -> int:
     """Run verification checks and report status."""
     configure_utf8_output()
@@ -109,10 +110,24 @@ def run_verification(
                 overall_code = 1
             continue
 
-        print(f"\n{bold(cyan('▶'))} {bold(f'[{check.upper()}]')} {dim(cmd)}")
+        if not compact:
+            print(f"\n{bold(cyan('▶'))} {bold(f'[{check.upper()}]')} {dim(cmd)}")
         try:
-            proc = subprocess.run(cmd, shell=True, cwd=str(project_root), check=False)
+            proc = subprocess.run(
+                cmd,
+                shell=True,
+                cwd=str(project_root),
+                check=False,
+                capture_output=compact,
+                text=compact,
+            )
             if proc.returncode != 0:
+                if compact:
+                    combined = ((proc.stdout or "") + "\n" + (proc.stderr or "")).splitlines()
+                    tail = [ln for ln in combined if ln.strip()][-40:]
+                    if tail:
+                        print(f"\n{bold(red('✖'))} {bold(f'[{check.upper()}]')} (últimas {len(tail)} líneas):")
+                        print("\n".join(tail))
                 card.line(f"  {badge_fail('FAILED')}   {bold(check.upper()):<10} {red(f'código {proc.returncode}')} — {dim(cmd)}")
                 overall_code = proc.returncode
             else:
@@ -126,6 +141,16 @@ def run_verification(
         card.field("Resultado", green(bold("✓ Todas las comprobaciones pasaron")))
     else:
         card.field("Resultado", red(bold(f"✖ Fallaron comprobaciones (código {overall_code})")))
+
+    try:
+        from .risk import assess_diff_risk
+
+        risk = assess_diff_risk(project_root)
+        if risk.tier != "0" and risk.suggested_skills:
+            skills_txt = ", ".join(risk.suggested_skills)
+            card.field("Riesgo diff", f"tier {risk.tier} ({risk.level}) → {skills_txt}")
+    except Exception:
+        pass
 
     print("\n" + card.render())
     return overall_code

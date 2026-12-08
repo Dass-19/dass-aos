@@ -35,3 +35,4 @@ Responde al orquestador en **caveman estricto** (cero preámbulos ni prosa de re
 ```json
 {"is_real": true, "reasoning": "evidencia telegráfica con archivo:línea", "adjusted_fix": "opcional"}
 ```
+- **Límite de brevedad**: ≤15 líneas en reportes al orquestador (`archivo:línea | cambio | resultado | veredicto`).

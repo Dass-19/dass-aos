@@ -143,6 +143,19 @@ class TestLocalKnowledgeRAG(unittest.TestCase):
         content = (self.temp_dir / ".gitignore").read_text(encoding="utf-8")
         self.assertIn(".aos/.cache/", content.splitlines())
 
+    def test_fast_mode_skips_embedder_and_respects_max_tokens(self):
+        with mock.patch("dass_aos.rag.load_optional_rag_backend") as mock_loader:
+            resp = search_context(self.temp_dir, query="el de la outbox relay", limit=5, fast=True, max_tokens=40)
+            mock_loader.assert_not_called()
+        self.assertEqual(resp.mode, "lexical")
+        self.assertTrue(resp.results)
+        self.assertLessEqual(len(resp.results), 2)
+
+        with redirect_stdout(io.StringIO()):
+            brief_md = run_memory_refresh(self.temp_dir, brief=True)
+        self.assertIn("DASS-AOS · Brief", brief_md)
+        self.assertLessEqual(len(brief_md.splitlines()), 10)
+
 
 if __name__ == "__main__":
     unittest.main()

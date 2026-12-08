@@ -34,3 +34,4 @@ Responde al orquestador en **caveman estricto** (bullets/tabla telegráficos con
 - Scans/Gates: `<comando>` -> `<resultado>`
 - Checks: contratos [x/ ] · sin secretos [x/ ] · tests [x/ ]
 ```
+- **Límite de brevedad**: ≤15 líneas en reportes al orquestador (`archivo:línea | cambio | resultado | veredicto`).

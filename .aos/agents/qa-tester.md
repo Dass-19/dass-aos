@@ -32,3 +32,4 @@ Responde al orquestador en **caveman estricto** (bullets telegráficos con rutas
 - Live-verify: `<rutas evidencia>` | no ejercido: `<motivo>`
 - Veredicto: LISTO | REQUIERE_TRABAJO (<archivo:línea>)
 ```
+- **Límite de brevedad**: ≤15 líneas en reportes al orquestador (`archivo:línea | cambio | resultado | veredicto`).

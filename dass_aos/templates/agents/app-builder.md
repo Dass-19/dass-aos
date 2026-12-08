@@ -42,3 +42,4 @@ Al reportar al orquestador, responde en **caveman estricto** (bullets telegráfi
 - **Decisiones**: qué + por qué (1 línea; o `# ponytail: <motivo>`).
 - **Gates / `live-verify`**: `comando -> exit/resultado`, rutas de evidencia y no ejercido.
 - **Veredicto**: `LISTO -> siguiente fase` | `BLOQUEADO: <motivo>`.
+- **Límite de brevedad**: ≤15 líneas en reportes al orquestador (`archivo:línea | cambio | resultado | veredicto`).

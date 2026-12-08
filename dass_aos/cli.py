@@ -12,6 +12,7 @@ from .doctor import run_doctor
 from .memory import run_memory_refresh
 from .plans import create_new_plan
 from .rag import run_context
+from .risk import run_risk
 from .scanners import run_security_scans
 from .specs import SPEC_KINDS, create_new_spec
 from .status import run_status
@@ -66,6 +67,7 @@ def build_parser() -> argparse.ArgumentParser:
     refresh_p = subparsers.add_parser("refresh", help="Session-start hook: refresh gotchas and memory status")
     refresh_p.add_argument("--project-root", default=".", help="Root path of target project (default: current directory)")
     refresh_p.add_argument("--gotchas-limit", type=int, default=5, help="Number of recent gotchas to display")
+    refresh_p.add_argument("--brief", action="store_true", help="Compact 5-10 line brief focused on active task")
     refresh_p.add_argument("--hook", choices=["antigravity"], help="Run as a tool hook: read its JSON on stdin, answer JSON")
 
     # 4. scan
@@ -74,12 +76,14 @@ def build_parser() -> argparse.ArgumentParser:
     scan_p.add_argument("--tool", choices=["all", "semgrep", "checkov"], default="all", help="Tool to execute")
     scan_p.add_argument("--dry-run", action="store_true", help="Run in dry-run simulation mode")
     scan_p.add_argument("--strict", action="store_true", help="Exit with error if security tools are missing")
+    scan_p.add_argument("--changed", action="store_true", help="Scan only git-modified/untracked files")
 
     # 5. verify
     verify_p = subparsers.add_parser("verify", help="Run project linters, tests, and migration checks")
     verify_p.add_argument("--project-root", default=".", help="Target project root (default: current directory)")
     verify_p.add_argument("--type", choices=["all", "lint", "test", "migration"], default="all", help="Verification type")
     verify_p.add_argument("--strict", action="store_true", help="Fail if no command is configured")
+    verify_p.add_argument("--compact", action="store_true", help="Suppress noisy command output unless a check fails")
 
     # 6. generate-client
     gen_p = subparsers.add_parser("generate-client", help="Generate typed client stubs from OpenAPI contract")
@@ -134,12 +138,21 @@ def build_parser() -> argparse.ArgumentParser:
     ctx_p.add_argument("--kind", choices=["gotcha", "lesson", "decision", "spec", "contract", "plan"], default=None, help="Filter by artifact kind")
     ctx_p.add_argument("--limit", type=int, default=5, help="Maximum chunks to return (default: 5)")
     ctx_p.add_argument("--reindex", action="store_true", help="Force full rebuild of .aos/.cache/context.db")
+    ctx_p.add_argument("--fast", action="store_true", help="Lexical FTS-only mode (skip loading embedding model)")
+    ctx_p.add_argument("--max-tokens", type=int, default=800, help="Approximate token budget for results (default: 800)")
+    ctx_p.add_argument("--verbose", action="store_true", help="Include raw ranking scores in Markdown output")
     ctx_p.add_argument("--json", action="store_true", help="Machine-readable JSON output")
 
     # 13. tui
     tui_p = subparsers.add_parser("tui", help="Launch real-time interactive TUI dashboard for .aos/, Git, and agents")
     tui_p.add_argument("--project-root", default=".", help="Project root directory (default: current directory)")
     tui_p.add_argument("--interval", type=float, default=1.5, help="Auto-refresh interval in seconds (default: 1.5)")
+    tui_p.add_argument("--compact", action="store_true", help="Start TUI in compact minimal layout")
+
+    # 14. risk
+    risk_p = subparsers.add_parser("risk", help="Assess diff risk tier (0 / 1 / 4R) and suggested skills")
+    risk_p.add_argument("--project-root", default=".", help="Project root directory (default: current directory)")
+    risk_p.add_argument("--json", action="store_true", help="Machine-readable JSON output")
 
     return parser
 
@@ -245,7 +258,7 @@ def main(argv: list[str] | None = None) -> int:
                     stdin = b""
                 print(refresh_hook(root, stdin))
                 return 0
-            run_memory_refresh(root, gotchas_limit=args.gotchas_limit)
+            run_memory_refresh(root, gotchas_limit=args.gotchas_limit, brief=args.brief)
             return 0
 
         elif args.command == "scan":
@@ -255,11 +268,12 @@ def main(argv: list[str] | None = None) -> int:
                 tool=args.tool,
                 dry_run=args.dry_run,
                 strict=args.strict,
+                changed_only=args.changed,
             )
 
         elif args.command == "verify":
             root = Path(args.project_root).resolve()
-            return run_verification(root, check_type=args.type, strict=args.strict)
+            return run_verification(root, check_type=args.type, strict=args.strict, compact=args.compact)
 
         elif args.command == "generate-client":
             contract = Path(args.contract).resolve()
@@ -303,13 +317,20 @@ def main(argv: list[str] | None = None) -> int:
                 kind=args.kind,
                 limit=args.limit,
                 reindex=args.reindex,
+                fast=args.fast,
+                max_tokens=args.max_tokens,
+                verbose=args.verbose,
                 as_json=args.json,
             )
             return 0
 
         elif args.command == "tui":
             root = Path(args.project_root).resolve()
-            return run_tui(root, interval=args.interval)
+            return run_tui(root, interval=args.interval, compact=args.compact)
+
+        elif args.command == "risk":
+            root = Path(args.project_root).resolve()
+            return run_risk(root, as_json=args.json)
 
     except Exception as exc:
         print(f"[aos ERROR]: {exc}", file=sys.stderr)
