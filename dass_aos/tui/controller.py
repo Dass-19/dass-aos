@@ -798,6 +798,23 @@ class SessionController:
         self.deepseek_sessions[session_key] = state
         return state
 
+    def set_deepseek_model(self, session_key: str, model: str) -> str:
+        """Switch the active DeepSeek model (`deepseek-flash` | `deepseek-v4-pro`) for a session."""
+        from ..deepseek import resolve_deepseek_model
+
+        low = (model or "").strip().lower()
+        if low in ("flash", "fast"):
+            low = "deepseek-flash"
+        elif low in ("pro", "v4-pro", "reasoner"):
+            low = "deepseek-v4-pro"
+        spec = resolve_deepseek_model(low)
+        state = self.deepseek_sessions.get(session_key)
+        if state is None:
+            state = self.configure_deepseek_session(session_key, model=spec.id)
+        else:
+            state["model"] = spec.id
+        return spec.id
+
     def run_deepseek_turn(self, session_key: str, prompt: str) -> Any:
         """Execute one multi-turn DeepSeek Chat Completions call for a TUI session."""
         from ..deepseek import DeepSeekClient, _record_usage_log

@@ -22,6 +22,7 @@ from textual.widgets import (
     Input,
     Markdown,
     RichLog,
+    Select,
     Static,
     TabbedContent,
     TabPane,
@@ -264,9 +265,15 @@ class NewSessionScreen(ModalScreen[Optional[Tuple[str, str, str, str]]]):
             )
             with Vertical(id="new-session-deepseek-fields"):
                 yield Static("Modelo DeepSeek:", classes="modal-label")
-                with Horizontal(id="new-session-ds-models"):
-                    yield Button("deepseek-flash", id="btn-ds-model-flash", classes="view-pill -active")
-                    yield Button("deepseek-v4-pro", id="btn-ds-model-pro", classes="view-pill")
+                yield Select(
+                    [
+                        ("deepseek-flash · V4.1-Flash (default · rápido, vision)", "deepseek-flash"),
+                        ("deepseek-v4-pro · V4-Pro (razonamiento avanzado)", "deepseek-v4-pro"),
+                    ],
+                    value=self._ds_model,
+                    allow_blank=False,
+                    id="new-session-ds-model-select",
+                )
                 yield Static("DeepSeek API Key (solo en memoria, nunca se guarda en disco):", classes="modal-label")
                 yield Input(
                     value="",
@@ -309,13 +316,10 @@ class NewSessionScreen(ModalScreen[Optional[Tuple[str, str, str, str]]]):
             except NoMatches:
                 pass
 
-    def _select_ds_model(self, model: str) -> None:
-        self._ds_model = model
-        try:
-            self.query_one("#btn-ds-model-flash", Button).set_class(model == "deepseek-flash", "-active")
-            self.query_one("#btn-ds-model-pro", Button).set_class(model == "deepseek-v4-pro", "-active")
-        except NoMatches:
-            pass
+    @on(Select.Changed, "#new-session-ds-model-select")
+    def handle_ds_model_changed(self, event: Select.Changed) -> None:
+        if isinstance(event.value, str) and event.value in ("deepseek-flash", "deepseek-v4-pro"):
+            self._ds_model = event.value
 
     def _submit(self) -> None:
         try:
@@ -323,12 +327,19 @@ class NewSessionScreen(ModalScreen[Optional[Tuple[str, str, str, str]]]):
         except NoMatches:
             name = self._default_name
         api_key = ""
+        model = self._ds_model
         if self._tool == "deepseek":
             try:
                 api_key = self.query_one("#new-session-apikey-input", Input).value.strip()
             except NoMatches:
                 api_key = ""
-        self.dismiss((self._tool, name, api_key, self._ds_model))
+            try:
+                sel_val = self.query_one("#new-session-ds-model-select", Select).value
+                if isinstance(sel_val, str) and sel_val in ("deepseek-flash", "deepseek-v4-pro"):
+                    model = sel_val
+            except NoMatches:
+                pass
+        self.dismiss((self._tool, name, api_key, model))
 
     @on(Input.Submitted, "#new-session-name-input")
     def handle_submit_input(self, _event: Input.Submitted) -> None:
@@ -347,10 +358,6 @@ class NewSessionScreen(ModalScreen[Optional[Tuple[str, str, str, str]]]):
             self._select_tool("antigravity")
         elif bid == "btn-new-tool-ds":
             self._select_tool("deepseek")
-        elif bid == "btn-ds-model-flash":
-            self._select_ds_model("deepseek-flash")
-        elif bid == "btn-ds-model-pro":
-            self._select_ds_model("deepseek-v4-pro")
         elif bid == "btn-new-session-ok":
             self._submit()
         elif bid == "btn-new-session-cancel":
@@ -1601,6 +1608,28 @@ class AosTuiApp(App):
         if prompt.lower() == "/voice":
             self.action_toggle_voice_mode()
             return
+        if prompt.lower().startswith("/model "):
+            sess = self._sessions_by_key.get(self._selected_session_key or "")
+            if sess is not None and sess.tool == "deepseek":
+                skey = f"{sess.tool}:{sess.session_id}"
+                target = prompt.split(None, 1)[1].strip()
+                try:
+                    new_model = self.controller.set_deepseek_model(skey, target)
+                    sess.meta = f"{new_model} (API)"
+                    sess.activities.append(
+                        AgentActivityItem(
+                            timestamp=time.strftime("%H:%M:%S"),
+                            agent="deepseek",
+                            kind="info",
+                            summary=f"Modelo cambiado a {new_model}",
+                        )
+                    )
+                    self._last_session_sig = None
+                    self._render_selected_session()
+                    self.notify(f"Modelo DeepSeek: {new_model}", timeout=2.0)
+                except ValueError as exc:
+                    self.notify(str(exc), severity="warning", timeout=3.0)
+                return
         self.controller.tts.stop()
         sess = self._sessions_by_key.get(self._selected_session_key or "")
         if sess is None:

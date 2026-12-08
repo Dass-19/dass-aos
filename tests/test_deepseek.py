@@ -177,6 +177,10 @@ class TestDeepSeekAPI(unittest.TestCase):
         ctrl = SessionController(project_root=self.temp_dir)
         sess = ctrl.create_named_session("ds-review", tool="deepseek")
         skey = f"{sess.tool}:{sess.session_id}"
+        default_state = ctrl.configure_deepseek_session(skey, api_key="sk-ui-only")
+        self.assertEqual(default_state["model"], "deepseek-flash")
+        self.assertEqual(ctrl.set_deepseek_model(skey, "pro"), "deepseek-v4-pro")
+        self.assertEqual(ctrl.set_deepseek_model(skey, "flash"), "deepseek-flash")
         state = ctrl.configure_deepseek_session(skey, api_key="sk-ui-only", model="deepseek-v4-pro")
         self.assertEqual(state["api_key"], "sk-ui-only")
         self.assertEqual(state["model"], "deepseek-v4-pro")

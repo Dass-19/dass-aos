@@ -276,8 +276,7 @@ HelpScreen, ZoomScreen, NewSessionScreen, CliInstallScreen {
     margin-bottom: 0;
 }
 
-#new-session-tools,
-#new-session-ds-models {
+#new-session-tools {
     height: 1;
     margin-top: 1;
     margin-bottom: 1;
@@ -286,6 +285,11 @@ HelpScreen, ZoomScreen, NewSessionScreen, CliInstallScreen {
 #new-session-deepseek-fields {
     display: none;
     height: auto;
+}
+
+#new-session-ds-model-select {
+    margin-top: 1;
+    margin-bottom: 1;
 }
 
 #new-session-name-input,
