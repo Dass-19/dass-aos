@@ -24,6 +24,7 @@ from .constants import AOS_DIR_NAME, TOOL_FILES
 from .doctor import CHARS_PER_TOKEN, Finding, collect_findings
 from .memory import list_recent_gotchas, list_recent_lessons, missing_dependencies
 from .native.manifest import native_status
+from .rate_limits import load_rate_limits
 from .specs import SpecInfo, open_specs, read_frontmatter
 from .status import (
     StatusReport,
@@ -329,6 +330,7 @@ class TelemetrySnapshot:
     sessions: List[AgentSessionInfo] = field(default_factory=list)
     tasks: List[AgentTaskInfo] = field(default_factory=list)
     tokens: TokenSummary = field(default_factory=TokenSummary)
+    rate_limits: Dict[str, Tuple[float, float]] = field(default_factory=dict)  # Claude Code 5h/7d: (pct, resets_at)
 
 
 def _now_hms(ts: Optional[float] = None) -> str:
@@ -3613,6 +3615,7 @@ def collect_telemetry(
         sessions=sessions,
         tasks=all_tasks,
         tokens=token_summary,
+        rate_limits=load_rate_limits(c_home),
     )
 
 
