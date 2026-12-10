@@ -522,12 +522,18 @@ class TestAosTui(unittest.TestCase):
                 cc_writes: list[str] = []
                 with mock.patch.object(cc_pty, "write", side_effect=lambda d, **kw: (cc_writes.append(d), True)[1]):
                     app.action_toggle_voice_mode()
-                    await pilot.pause(0.25)
+                    for _ in range(30):  # CR goes out on a 0.15s timer; poll instead of a fixed pause
+                        if len(cc_writes) >= 2:
+                            break
+                        await pilot.pause(0.1)
                     self.assertEqual(cc_writes, ["/voice", "\r"])
                     self.assertEqual(str(btn_voice.label), "Voz ON")
                     cc_writes.clear()
                     app.action_toggle_voice_mode()
-                    await pilot.pause(0.25)
+                    for _ in range(30):  # CR goes out on a 0.15s timer; poll instead of a fixed pause
+                        if len(cc_writes) >= 2:
+                            break
+                        await pilot.pause(0.1)
                     self.assertEqual(cc_writes, ["/voice", "\r"])
                     self.assertEqual(str(btn_voice.label), "Voz")
                 cc_pty.alive = False
@@ -544,7 +550,10 @@ class TestAosTui(unittest.TestCase):
                 agy_writes: list[str] = []
                 with mock.patch.object(agy_pty, "write", side_effect=lambda d, **kw: (agy_writes.append(d), True)[1]):
                     app.action_toggle_voice_mode()
-                    await pilot.pause(0.25)
+                    for _ in range(30):  # CR goes out on a 0.15s timer; poll instead of a fixed pause
+                        if len(agy_writes) >= 2:
+                            break
+                        await pilot.pause(0.1)
                     self.assertEqual(agy_writes, ["/voice", "\r"])
                     agy_writes.clear()
                     app.action_toggle_voice_mode()
@@ -572,7 +581,7 @@ class TestAosTui(unittest.TestCase):
         asyncio.run(_run())
 
     def test_agents_tab_filters_tasks_by_session_and_switches_views_and_voice_state(self):
-        from textual.widgets import Button, DataTable
+        from textual.widgets import Button, DataTable, Input
 
         from dass_aos.telemetry import AgentTaskInfo
         from dass_aos.tui.app import AosTuiApp
@@ -636,14 +645,29 @@ class TestAosTui(unittest.TestCase):
                 await pilot.pause(0.05)
                 self.assertEqual(len(app._tasks_by_key), 1)
 
-                # View pills switch cleanly in the 3-column amux layout (all panels remain visible, active pane is highlighted)
-                app._set_agent_right_mode("log")
-                await pilot.pause(0.05)
-                self.assertTrue(app.query_one("#agents-log-box").display)
+                # 2-column layout: tasks sit under sessions; no right log column, no duplicated graph/timeline
+                self.assertEqual(app.query_one("#agents-tasks-box").parent.id, "agents-col-left")
+                for gone in ("#agents-col-right", "#agents-log-box", "#agents-graph-box", "#agents-timeline-box", "#btn-view-log"):
+                    self.assertEqual(len(app.query(gone)), 0, gone)
                 self.assertTrue(app.query_one("#agents-activity-box").display)
-                self.assertTrue(app.query_one("#agents-graph-box").display)
-                self.assertTrue(app.query_one("#agents-timeline-box").display)
-                self.assertTrue(app.query_one("#btn-view-log", Button).has_class("-active"))
+
+                # Enter/click on a task opens its detail in a window
+                app._open_task_detail()
+                await pilot.pause(0.1)
+                self.assertEqual(app.screen.__class__.__name__, "ZoomScreen")
+                await pilot.press("escape")
+                await pilot.pause(0.05)
+
+                # /kill in the prompt routes to closing the terminal
+                closed: list = []
+                app.action_stop_agent_session = lambda: closed.append(True)  # type: ignore[method-assign]
+                prompt_in = app.query_one("#agent-prompt-input", Input)
+                prompt_in.value = "/kill"
+                prompt_in.focus()
+                await pilot.press("enter")
+                await pilot.pause(0.05)
+                self.assertEqual(closed, [True])
+                del app.action_stop_agent_session
 
                 # Voice button remains present and highlights when voice mode is toggled on
                 btn_voice = app.query_one("#btn-agent-voice", Button)
@@ -696,6 +720,23 @@ class TestAosTui(unittest.TestCase):
 
 @unittest.skipUnless(TEXTUAL_AVAILABLE, "optional `[tui]` dependency (textual) not installed")
 class TestTuiFormatters(unittest.TestCase):
+    def test_rate_limits_chip_and_card(self):
+        from dass_aos.telemetry import TelemetrySnapshot
+        from dass_aos.tui.widgets import format_kpi_tok_context, format_rate_limits_header
+
+        now = 1_000_000.0
+        snap = TelemetrySnapshot(timestamp=now, project_root=Path("."), status_report=None)
+        self.assertEqual(format_rate_limits_header(snap, now).plain, "")
+        self.assertIn("Costo", format_kpi_tok_context(snap, 30, now=now).plain)  # no data → legacy card
+        # 5h window started 4h ago at 90% → exhausts before reset
+        snap.rate_limits = {"five_hour": (90.0, now + 3600), "seven_day": (41.0, now + 86400)}
+        self.assertEqual(format_rate_limits_header(snap, now).plain, "5h 90% ↻1h00  ·  7d 41%")
+        self.assertNotIn("7d", format_rate_limits_header(snap, now, show_weekly=False).plain)
+        card = format_kpi_tok_context(snap, 30, now=now).plain
+        self.assertIn("5h", card)
+        self.assertIn("7d", card)
+        self.assertIn("Agota 5h", card)
+
     def test_markdown_diff_keeps_tables_renderable(self):
         from dass_aos.tui.widgets import markdown_diff
 
@@ -1759,9 +1800,10 @@ class TestTuiControllerAndAlerts(unittest.TestCase):
                     self.assertIsNotNone(getattr(term, "_idle_preview", None))
                     self.assertIn("HU:CONT", term._idle_preview.plain)
 
-                    # Focusing `#agents-graph-log` and pressing `z` opens ZoomScreen on Workflows & Subagentes (never launches PTY)
-                    graph_log = app.query_one("#agents-graph-log", RichLog)
-                    graph_log.focus()
+                    # Grafo mode in the center + `z` opens ZoomScreen on Workflows & Subagentes (never launches PTY)
+                    await pilot.press("g")
+                    await pilot.pause(0.1)
+                    canvas.focus()
                     await pilot.pause(0.05)
                     await pilot.press("z")
                     await pilot.pause(0.15)

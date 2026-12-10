@@ -59,6 +59,7 @@ from .widgets import (
     format_kpi_plan,
     format_kpi_tok_cache,
     format_kpi_tok_context,
+    format_rate_limits_header,
     format_kpi_tok_input,
     format_kpi_tok_output,
     format_live_event,
@@ -384,7 +385,6 @@ class AosTuiApp(App):
         Binding("t", "cycle_theme", "Tema", show=False),
         Binding("c", "toggle_compact", "Compacto", show=True),
         Binding("p", "toggle_pulse", "Pulso", show=False),
-        Binding("right_square_bracket", "toggle_agents_right", "Tasks", show=False),
         Binding("question_mark", "show_help", "Controles", show=True),
         Binding("f1", "show_help", "Controles", show=False),
         Binding("q", "quit", "Salir", show=True),
@@ -413,8 +413,6 @@ class AosTuiApp(App):
         self._compact = bool(compact or cfg_compact)
         self._compact_manual = bool(compact or cfg_compact)
         self._pulse_visible = False
-        self._agents_right_visible = True
-        self._agents_right_manual = False
 
         self.snapshot: Optional[TelemetrySnapshot] = None
         self.events: List[LiveEvent] = []
@@ -439,7 +437,6 @@ class AosTuiApp(App):
         self._all_tasks: List[AgentTaskInfo] = []
         self._tasks_filter_mode: str = "session"
         self._selected_task_key: Optional[str] = None
-        self._last_task_tail_sig: Optional[tuple] = None
         self._last_action_btn_sig: Optional[tuple] = None
 
         self._selected_git_path: Optional[str] = None
@@ -497,19 +494,20 @@ class AosTuiApp(App):
                         with VerticalScroll(id="plans-doc-scroll"):
                             yield Markdown("", id="plans-markdown")
 
-            # 3. Agentes & Tasks (3-column amux layout: Left=Sessions/Graph/Timeline, Center=Terminal, Right=Tasks/Log)
+            # 3. Agentes & Tasks (2 columns: Left=Sessions+Tasks, Center=Terminal/Grafo/Timeline; task detail opens in a window)
             with TabPane("3 · Agentes & Tasks", id="tab-agents"):
                 with Horizontal(classes="split-h", id="agents-amux-grid"):
-                    # Left column: Sessions (top) + Subagent Graph (middle) + Timeline (bottom)
+                    # Left column: Sessions (top) + Tasks of the session (bottom)
                     with Vertical(id="agents-col-left"):
                         with Vertical(id="agents-sessions-box", classes="panel"):
                             yield DataTable(id="agents-sessions-table")
                             with Horizontal(id="sessions-action-bar"):
                                 yield Button("+ Nueva", id="btn-agent-new", classes="view-action-pill")
-                        with Vertical(id="agents-graph-box", classes="panel"):
-                            yield RichLog(id="agents-graph-log", wrap=False, markup=False, auto_scroll=False)
-                        with Vertical(id="agents-timeline-box", classes="panel"):
-                            yield RichLog(id="agents-activity-log", wrap=True, markup=False)
+                        with Vertical(id="agents-tasks-box", classes="panel"):
+                            with Horizontal(id="tasks-filter-bar"):
+                                yield Button("Sesión (0)", id="btn-tasks-filter-session", classes="filter-pill -active")
+                                yield Button("Todas (0)", id="btn-tasks-filter-all", classes="filter-pill")
+                            yield DataTable(id="agents-tasks-table")
 
                     # Center column: Main PTY Terminal / Blueprint Canvas + prompt composer
                     with Vertical(id="agents-col-center"):
@@ -518,30 +516,20 @@ class AosTuiApp(App):
                                 yield Button("Terminal", id="btn-view-terminal", classes="view-pill -active")
                                 yield Button("Grafo (g)", id="btn-view-graph", classes="view-pill")
                                 yield Button("Timeline", id="btn-view-inspector", classes="view-pill")
-                                yield Button("Detalle", id="btn-view-log", classes="view-pill")
                                 yield Static("", id="agent-view-spacer")
+                                yield Button("Límites", id="btn-agent-usage", classes="view-pill")
                             with Vertical(id="agents-activity-box"):
                                 yield Static("", id="agents-session-summary")
                                 yield AgentTerminalWidget("", id="agent-terminal-pane")
                                 yield RichLog(id="agent-center-canvas", wrap=False, markup=False, auto_scroll=False)
                         with Horizontal(id="agent-composer-row"):
                             yield Input(
-                                placeholder="Enviar prompt a la sesión (Enter · /voice)...",
+                                placeholder="Prompt a la sesión (Enter) · /voice · /kill cierra la terminal",
                                 id="agent-prompt-input",
                             )
                             yield Button("CLI", id="btn-agent-attach")
                             yield Button("Voz", id="btn-agent-voice")
-                            yield Button("Stop", id="btn-agent-stop")
-
-                    # Right column: Selected Session Tasks (top) + Selected Task Log (bottom)
-                    with Vertical(id="agents-col-right"):
-                        with Vertical(id="agents-tasks-box", classes="panel"):
-                            with Horizontal(id="tasks-filter-bar"):
-                                yield Button("Sesión (0)", id="btn-tasks-filter-session", classes="filter-pill -active")
-                                yield Button("Todas (0)", id="btn-tasks-filter-all", classes="filter-pill")
-                            yield DataTable(id="agents-tasks-table")
-                        with Vertical(id="agents-log-box", classes="panel"):
-                            yield RichLog(id="agents-task-log", wrap=True, markup=False, auto_scroll=False)
+                            yield Button("Cerrar", id="btn-agent-stop")
 
             # 4. Git & Diff
             with TabPane("4 · Git & Diff", id="tab-git"):
@@ -598,7 +586,6 @@ class AosTuiApp(App):
         self._apply_tokens_breakdown_mode()
         self._apply_compact_mode()
         self._apply_pulse_visibility()
-        self._apply_agents_right_visibility()
         # Fast first paint (<100ms): defer heavy doctor/native checks by 150ms.
         self._refresh_worker(force_slow=False)
         self.set_timer(0.15, lambda: self._refresh_worker(force_slow=True))
@@ -617,12 +604,6 @@ class AosTuiApp(App):
         except NoMatches:
             pass
 
-    def _apply_agents_right_visibility(self) -> None:
-        try:
-            self._main_query("#agents-col-right").display = self._agents_right_visible
-        except NoMatches:
-            pass
-
     def action_toggle_compact(self) -> None:
         self._compact = not self._compact
         self._compact_manual = True
@@ -631,11 +612,6 @@ class AosTuiApp(App):
     def action_toggle_pulse(self) -> None:
         self._pulse_visible = not self._pulse_visible
         self._apply_pulse_visibility()
-
-    def action_toggle_agents_right(self) -> None:
-        self._agents_right_visible = not self._agents_right_visible
-        self._agents_right_manual = True
-        self._apply_agents_right_visibility()
 
     def on_resize(self, event: Any) -> None:
         size = getattr(event, "size", None)
@@ -646,11 +622,6 @@ class AosTuiApp(App):
             if auto_compact != self._compact:
                 self._compact = auto_compact
                 self._apply_compact_mode()
-        if not self._agents_right_manual:
-            want_right = size.width >= 110
-            if want_right != self._agents_right_visible:
-                self._agents_right_visible = want_right
-                self._apply_agents_right_visibility()
 
     def _init_console_welcome(self) -> None:
         try:
@@ -700,12 +671,9 @@ class AosTuiApp(App):
             "#plans-list-box": "Documentos (.aos/)",
             "#plans-doc-scroll": "Vista de Documento",
             "#agents-sessions-box": "Sesiones",
-            "#agents-graph-box": "Grafo de Subagentes",
-            "#agents-timeline-box": "Timeline",
             "#agents-tasks-box": "Tasks",
             "#agents-right-box": "Terminal CLI (PTY)",
             "#agents-activity-box": "Terminal CLI (PTY)",
-            "#agents-log-box": "Log de Task",
             "#git-files-box": "Cambios en Workspace (Git)",
             "#git-commits-box": "Commits Recientes",
             "#git-diff-box": "Diff del Archivo Seleccionado",
@@ -861,32 +829,19 @@ class AosTuiApp(App):
             canvas = self._main_query("#agent-center-canvas", RichLog)
             right_box = self._main_query("#agents-right-box")
             box = self._main_query("#agents-activity-box")
-            graph_box = self._main_query("#agents-graph-box")
-            timeline_box = self._main_query("#agents-timeline-box")
-            log_box = self._main_query("#agents-log-box")
             mode = self._agent_right_mode
             is_term = mode == "terminal"
             is_graph = mode == "graph"
-            is_log = mode == "log"
             # Outer 3-column amux panels stay visible simultaneously; center switches between live PTY and rich Canvas!
             box.display = True
-            log_box.display = True
-            graph_box.display = True
-            timeline_box.display = True
             term.display = is_term
             canvas.display = not is_term
-            graph_box.set_class(is_graph, "-focused-pane")
-            timeline_box.set_class(mode == "inspector", "-focused-pane")
-            log_box.set_class(is_log, "-focused-pane")
             if is_term:
                 title = "Terminal CLI (PTY)"
-                subtitle = "Enter conectar · g Workflows · Ctrl+Z Zoom · Ctrl+G salir"
+                subtitle = "Enter abrir CLI · Ctrl+G soltar teclado · /kill o Cerrar mata la terminal · Ctrl+Z Zoom"
             elif is_graph:
                 title = "Grafo de Subagentes & Workflows"
                 subtitle = "g volver a Terminal · z Zoom pantalla completa"
-            elif is_log:
-                title = log_box.border_title or "Detalle de Workflow / Task"
-                subtitle = "z Zoom · g Grafo"
             else:
                 title = "Timeline & Detalle"
                 subtitle = "z Zoom · g Grafo"
@@ -894,13 +849,10 @@ class AosTuiApp(App):
             box.border_subtitle = subtitle
             right_box.border_title = title
             right_box.border_subtitle = subtitle
-            graph_box.border_subtitle = "g expandir · z Zoom"
-            timeline_box.border_subtitle = "z Zoom"
             pill_map = {
                 "#btn-view-terminal": "terminal",
                 "#btn-view-inspector": "inspector",
                 "#btn-view-graph": "graph",
-                "#btn-view-log": "log",
             }
             for sel, target in pill_map.items():
                 try:
@@ -909,8 +861,6 @@ class AosTuiApp(App):
                     pass
             self._last_session_sig = None
             self._render_selected_session()
-            self._last_task_tail_sig = None
-            self._render_selected_task()
             self._update_agent_action_buttons()
             if is_term:
                 term.refresh_viewport()
@@ -923,15 +873,13 @@ class AosTuiApp(App):
         if not self.is_mounted or not self.screen_stack or self._agent_right_mode == "terminal":
             return
         self._last_session_sig = None
-        self._last_task_tail_sig = None
         try:
             self._render_selected_session()
-            self._render_selected_task()
         except NoMatches:
             pass
 
     def _set_agent_right_mode(self, mode: str) -> None:
-        if mode not in ("terminal", "inspector", "graph", "log"):
+        if mode not in ("terminal", "inspector", "graph"):
             return
         self._agent_right_mode = mode
         self._apply_agent_right_mode()
@@ -993,7 +941,7 @@ class AosTuiApp(App):
             pass
 
     def action_toggle_agent_view(self) -> None:
-        cycle = {"terminal": "graph", "graph": "inspector", "inspector": "terminal", "log": "terminal"}
+        cycle = {"terminal": "graph", "graph": "inspector", "inspector": "terminal"}
         self._agent_right_mode = cycle.get(self._agent_right_mode, "terminal")
         self._apply_agent_right_mode()
 
@@ -1124,7 +1072,7 @@ class AosTuiApp(App):
             return f"Git Diff · {title_path}", out, False
         if tab == "tab-agents":
             zoom_w = max(64, int(self.size.width * 0.88) - 6) if self.size.width > 0 else 108
-            if (self._agent_right_mode == "graph" or focused_id == "agents-graph-log") and focused_id not in ("agents-tasks-table", "agents-task-log"):
+            if self._agent_right_mode == "graph" and focused_id != "agents-tasks-table":
                 sess = self._sessions_by_key.get(self._selected_session_key or "")
                 out = format_subagent_graph(
                     sess,
@@ -1134,14 +1082,6 @@ class AosTuiApp(App):
                     width=zoom_w,
                 )
                 return f"Workflows & Subagentes · {sess.title if sess else '-'}", out, False
-            if self._agent_right_mode == "log":
-                task = self._tasks_by_key.get(self._selected_task_key or "")
-                out = Text()
-                if task:
-                    for ln in format_task_detail_lines(task, width=zoom_w):
-                        out.append_text(ln)
-                        out.append("\n")
-                return f"Detalle · {task.title if task else 'sin task'}", out or Text("(sin salida)"), False
             live_pty = self.controller.pty_sessions.get(self._selected_session_key or "")
             if live_pty is not None and (focused_id == "agent-terminal-pane" or self._agent_right_mode == "terminal"):
                 live_pty.poll_output()
@@ -1152,8 +1092,8 @@ class AosTuiApp(App):
                 return f"Terminal PTY · {sess.title if sess else '-'}", out, False
             if (
                 self._agent_right_mode == "inspector"
-                and focused_id not in ("agents-tasks-table", "agents-task-log")
-            ) or focused_id == "agents-activity-log" or (not self._selected_task_key and self._selected_session_key):
+                and focused_id != "agents-tasks-table"
+            ) or (not self._selected_task_key and self._selected_session_key):
                 sess = self._sessions_by_key.get(self._selected_session_key or "")
                 out = format_session_detail_summary(sess)
                 out.append("\n\n")
@@ -1198,14 +1138,13 @@ class AosTuiApp(App):
     def action_toggle_zoom(self) -> None:
         tab = self.query_one("#main-tabs", TabbedContent).active
         focused_id = self.focused.id if self.focused else ""
-        if tab == "tab-agents" and focused_id not in ("agents-tasks-table", "agents-task-log"):
+        if tab == "tab-agents" and focused_id != "agents-tasks-table":
             skey = self._selected_session_key or ""
             sess = self._sessions_by_key.get(skey)
             live_pty = self.controller.pty_sessions.get(skey)
             if (
                 sess is not None
                 and self._agent_right_mode == "terminal"
-                and focused_id not in ("agents-activity-log", "agents-graph-log")
             ):
                 if live_pty is None:
                     cli_info = self.controller.check_cli_availability(sess.tool)
@@ -1343,6 +1282,16 @@ class AosTuiApp(App):
             pty_sess.write("/voice")
             self.set_timer(0.15, _send_cr)
 
+    def _send_pty_usage(self) -> None:
+        """Both CLIs (Claude Code and Antigravity) show plan limits with native `/usage`."""
+        pty_sess = self.controller.pty_sessions.get(self._selected_session_key or "")
+        if pty_sess is None or not pty_sess.alive:
+            self.notify("Conecta la CLI de la sesión (botón CLI) para ver /usage.", severity="warning", timeout=2.5)
+            return
+        pty_sess.write("/usage")
+        self.set_timer(0.15, lambda: pty_sess.alive and pty_sess.write("\r"))
+        self._set_agent_right_mode("terminal")
+
     def action_toggle_voice_mode(self) -> None:
         skey = self._selected_session_key
         if not skey:
@@ -1397,7 +1346,7 @@ class AosTuiApp(App):
         except NoMatches:
             pass
         if stopped_proc or stopped_tts:
-            self.notify("Proceso / PTY / voz de sesión detenido.", timeout=2.0)
+            self.notify("Terminal cerrada (Enter o CLI para volver a abrirla).", timeout=2.0)
         else:
             self.notify("No hay proceso gestionado activo para detener.", timeout=1.5)
 
@@ -1465,9 +1414,6 @@ class AosTuiApp(App):
         if bid == "btn-view-graph":
             self._set_agent_right_mode("graph")
             return
-        if bid == "btn-view-log":
-            self._set_agent_right_mode("log")
-            return
         if bid == "btn-tasks-filter-session":
             self._set_tasks_filter("session")
             return
@@ -1485,6 +1431,9 @@ class AosTuiApp(App):
             return
         if bid == "btn-agent-voice":
             self.action_toggle_voice_mode()
+            return
+        if bid == "btn-agent-usage":
+            self._send_pty_usage()
             return
         if bid == "btn-agent-stop":
             self.action_stop_agent_session()
@@ -1507,6 +1456,9 @@ class AosTuiApp(App):
         event.input.value = ""
         if prompt.lower() == "/voice":
             self.action_toggle_voice_mode()
+            return
+        if prompt.lower() in ("/kill", "/cerrar", "/exit"):
+            self.action_stop_agent_session()
             return
         self.controller.tts.stop()
         sess = self._sessions_by_key.get(self._selected_session_key or "")
@@ -1570,22 +1522,25 @@ class AosTuiApp(App):
         self._on_session_row(event.row_key)
 
     def _on_task_row(self, row_key: Any) -> None:
-        if not self.is_mounted or not self.screen_stack:
-            return
         key = str(row_key.value)
-        if key in self._tasks_by_key and key != self._selected_task_key:
+        if key in self._tasks_by_key:
             self._selected_task_key = key
-            self._last_task_tail_sig = None
-            try:
-                self._render_selected_task()
-            except NoMatches:
-                pass
 
     @on(DataTable.RowSelected, "#agents-tasks-table")
     def handle_task_selected(self, event: DataTable.RowSelected) -> None:
         self._on_task_row(event.row_key)
-        if self._selected_task_key in self._tasks_by_key:
-            self._set_agent_right_mode("log")
+        self._open_task_detail()
+
+    def _open_task_detail(self) -> None:
+        task = self._tasks_by_key.get(self._selected_task_key or "")
+        if task is None:
+            return
+        zoom_w = max(64, int(self.size.width * 0.88) - 6) if self.size.width > 0 else 108
+        out = Text()
+        for ln in format_task_detail_lines(task, width=zoom_w):
+            out.append_text(ln)
+            out.append("\n")
+        self.push_screen(ZoomScreen(format_task_log_header(task), out or Text("(sin salida)")))
 
     @on(DataTable.RowHighlighted, "#agents-tasks-table")
     def handle_task_highlighted(self, event: DataTable.RowHighlighted) -> None:
@@ -1800,7 +1755,22 @@ class AosTuiApp(App):
 
         header_widget = self._main_query("#top-project", Static)
         header_widget.update(info)
+        self._update_rate_limits_chip(snap)
         header_widget.tooltip = f"Working folder: {snap.project_root}"
+
+    def _update_rate_limits_chip(self, snap: TelemetrySnapshot) -> None:
+        """Claude Code 5h/7d chip in the terminal view bar (data from the `aos statusline` hook)."""
+        sess = self._sessions_by_key.get(self._selected_session_key or "")
+        try:
+            chip = self._main_query("#agent-view-spacer", Static)
+        except NoMatches:
+            return
+        if sess is not None and sess.tool != "claude-code":
+            chip.update("")
+            return
+        limits = format_rate_limits_header(snap, time.time(), show_weekly=self.size.width >= 110)
+        # statusLine only runs in the interactive CLI (not VS Code / -p), after the first API response
+        chip.update(limits if limits.plain else Text("5h/7d: sin datos · abre la CLI", style="#475569"))
 
     def _card_inner_width(self, selector: str) -> int:
         w = self._main_query(selector).size.width
@@ -2031,7 +2001,7 @@ class AosTuiApp(App):
             pass
 
         visible_tasks = session_tasks if self._tasks_filter_mode == "session" else self._all_tasks[:120]
-        col_w = self._main_query("#agents-col-right").size.width
+        col_w = self._main_query("#agents-col-left").size.width
         max_title_w = max(13, col_w - 20) if col_w > 26 else 15
         task_rows: List[Tuple[Optional[str], Sequence[Any]]] = []
         for idx, task in enumerate(visible_tasks):
@@ -2047,7 +2017,6 @@ class AosTuiApp(App):
         if self._selected_task_key not in self._tasks_by_key:
             self._selected_task_key = next(iter(self._tasks_by_key), None)
         self._sync_table("#agents-tasks-table", task_rows, preserve_key=self._selected_task_key)
-        self._render_selected_task()
 
     def _render_selected_session(self) -> None:
         skey = self._selected_session_key or ""
@@ -2106,8 +2075,6 @@ class AosTuiApp(App):
         if center_w <= 20 and self.size.width > 80:
             center_w = self.size.width - 74
         bp_w = max(46, center_w - 6) if center_w > 24 else 58
-        left_w = self._main_query("#agents-col-left").size.width
-        side_w = max(28, left_w - 4) if left_w > 20 else 30
 
         # Put active session summary directly on the center border title
         try:
@@ -2120,8 +2087,6 @@ class AosTuiApp(App):
                     right_box.border_title = f"Workflows & Subagentes · {tag} {short_t}"
                 elif mode == "inspector":
                     right_box.border_title = f"Timeline & Detalle · {tag} {short_t}"
-                elif mode == "log":
-                    pass  # managed by _render_selected_task
                 elif sess.status == "pending" and sess.pending_reason:
                     right_box.border_title = f"Terminal CLI · {tag} {short_t} (! PENDING: {sess.pending_reason[:34]})"
                 else:
@@ -2161,15 +2126,20 @@ class AosTuiApp(App):
                                 if sess.tool == "antigravity"
                                 else f"claude --resume {sess.session_id[:8]}…"
                             )
-                            preview.append("  ○ Terminal desconectado · ", style="bold #94a3b8")
-                            preview.append(f"{cli_hint}", style="#8aa8cc")
-                            preview.append("   (", style="#475569")
+                            tool_name = "Antigravity (agy)" if sess.tool == "antigravity" else "Claude Code (claude)"
+                            preview.append("  ○ Terminal cerrada · ", style="bold #94a3b8")
                             preview.append("Enter", style="bold #d9b15f")
-                            preview.append(" / ", style="#475569")
+                            preview.append(" o botón ", style="#94a3b8")
                             preview.append("CLI", style="bold #d9b15f")
-                            preview.append(" conectar · ", style="#64748b")
-                            preview.append("g", style="bold #a78bfa")
-                            preview.append(" vista Grafo)\n", style="#64748b")
+                            preview.append(f" abre {tool_name} aquí: ", style="#94a3b8")
+                            preview.append(f"{cli_hint}\n", style="#8aa8cc")
+                            preview.append("    Para cerrarla: ", style="#64748b")
+                            preview.append("/kill", style="bold #d9b15f")
+                            preview.append(" en el prompt o botón ", style="#64748b")
+                            preview.append("Cerrar", style="bold #d9b15f")
+                            preview.append(" · ", style="#64748b")
+                            preview.append("Ctrl+G", style="bold #d9b15f")
+                            preview.append(" suelta el teclado sin cerrarla\n", style="#64748b")
                         if has_delegation:
                             preview.append("  " + ("─" * min(bp_w - 2, 72)) + "\n", style="#1f2b3b")
                             bp_txt = format_subagent_graph(
@@ -2211,96 +2181,6 @@ class AosTuiApp(App):
                     canvas.write(Text("Sin eventos recientes en esta sesión.", style="#64748b"))
         except NoMatches:
             pass
-
-        log = self._main_query("#agents-activity-log", RichLog)
-        graph_log = self._main_query("#agents-graph-log", RichLog)
-        graph_box = self._main_query("#agents-graph-box")
-        log.clear()
-        graph_log.clear()
-        if not sess:
-            graph_box.border_title = "Workflows & Subagentes"
-            return
-        wf_n = sum(1 for tk in sess.tasks if tk.kind == "workflow")
-        sub_n = max(len(sess.subagents), sum(1 for tk in sess.tasks if tk.kind == "subagent"))
-        if wf_n or sub_n:
-            parts_cnt = []
-            if wf_n:
-                parts_cnt.append(f"{wf_n} wf")
-            if sub_n:
-                parts_cnt.append(f"{sub_n} sub")
-            graph_box.border_title = f"Workflows & Agentes ({' · '.join(parts_cnt)})"
-        else:
-            graph_box.border_title = "Workflows & Subagentes"
-        graph_log.write(
-            format_subagent_graph(
-                sess,
-                list(self._sessions_by_key.values()),
-                list(self._all_tasks),
-                expanded=False,
-                width=side_w,
-            )
-        )
-        if not sess.activities:
-            log.write(Text("Sin eventos recientes en esta sesión.", style="#64748b"))
-            return
-        for item in sess.activities:
-            log.write(format_activity_row(item))
-
-    def _render_selected_task(self) -> None:
-        task = self._tasks_by_key.get(self._selected_task_key or "")
-        box = self._main_query("#agents-log-box")
-        right_box = self._main_query("#agents-right-box")
-        log = self._main_query("#agents-task-log", RichLog)
-        if not task:
-            box.border_title = "Log de Task"
-            if self._agent_right_mode == "log":
-                right_box.border_title = "Detalle de Task"
-                try:
-                    canvas = self._main_query("#agent-center-canvas", RichLog)
-                    canvas.clear()
-                    canvas.write(Text("Selecciona un workflow o task a la derecha.", style="#64748b"))
-                except NoMatches:
-                    pass
-            if self._last_task_tail_sig is not None or log.lines == []:
-                log.clear()
-                log.write(Text("Selecciona una task arriba para inspeccionar su detalle en vivo.", style="#64748b"))
-                self._last_task_tail_sig = None
-            return
-        lines = list(task.tail_lines)
-        sig = (
-            task.agent,
-            task.session_id,
-            task.id,
-            task.status,
-            task.started_at,
-            task.updated_at,
-            len(lines),
-            lines[-1] if lines else "",
-            len(task.phases),
-            len(task.subagents),
-            self._agent_right_mode == "log",
-        )
-        if sig == self._last_task_tail_sig:
-            return
-        self._last_task_tail_sig = sig
-        hdr_title = format_task_log_header(task)
-        box.border_title = hdr_title
-        col_r_w = self._main_query("#agents-col-right").size.width
-        side_log_w = max(28, col_r_w - 4) if col_r_w > 20 else 32
-        log.clear()
-        for line_renderable in format_task_detail_lines(task, width=side_log_w):
-            log.write(line_renderable)
-        if self._agent_right_mode == "log":
-            right_box.border_title = hdr_title
-            try:
-                center_w = self._main_query("#agents-col-center").size.width
-                bp_w = max(54, center_w - 6) if center_w > 30 else 68
-                canvas = self._main_query("#agent-center-canvas", RichLog)
-                canvas.clear()
-                for line_renderable in format_task_detail_lines(task, width=bp_w):
-                    canvas.write(line_renderable)
-            except NoMatches:
-                pass
 
     @work(thread=True, exclusive=True, group="agent-prompt")
     def _session_prompt_worker(self, sess: AgentSessionInfo, prompt: str) -> None:
@@ -2502,7 +2382,9 @@ class AosTuiApp(App):
         self._main_query("#kpi-tok-in", Static).update(format_kpi_tok_input(snap, self._card_inner_width("#kpi-tok-in")))
         self._main_query("#kpi-tok-cache", Static).update(format_kpi_tok_cache(snap, self._card_inner_width("#kpi-tok-cache")))
         self._main_query("#kpi-tok-out", Static).update(format_kpi_tok_output(snap, self._card_inner_width("#kpi-tok-out")))
-        self._main_query("#kpi-tok-ctx", Static).update(format_kpi_tok_context(snap, self._card_inner_width("#kpi-tok-ctx")))
+        ctx_card = self._main_query("#kpi-tok-ctx", Static)
+        ctx_card.update(format_kpi_tok_context(snap, self._card_inner_width("#kpi-tok-ctx")))
+        ctx_card.border_title = "Límites Claude" if snap.rate_limits else "Contexto & Harness"
 
         tok = snap.tokens
         total_billable = max(1, tok.input_tokens + tok.output_tokens)

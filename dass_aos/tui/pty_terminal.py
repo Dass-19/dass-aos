@@ -1569,7 +1569,11 @@ class AgentTerminalWidget(Static):
                 style="#94a3b8",
             )
             hint.append(
-                "• Usa la rueda del ratón o PgUp/PgDn para scrollear · Ctrl+Z (o F10) para pantalla completa · Ctrl+G para Modo Navegación.",
+                "• Rueda/PgUp/PgDn scroll · Ctrl+Z (o F10) pantalla completa · Ctrl+G suelta el teclado.\n",
+                style="#8aa8cc",
+            )
+            hint.append(
+                "• Para cerrar la terminal: escribe /kill en el prompt de abajo o pulsa 'Cerrar'.",
                 style="#8aa8cc",
             )
             self.update(hint)

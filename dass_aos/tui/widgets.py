@@ -4,12 +4,14 @@ from __future__ import annotations
 import datetime as dt
 import difflib
 import re
+import time
 from collections import Counter
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from rich.text import Text
 
+from ..rate_limits import WINDOWS as RATE_WINDOWS, fmt_eta
 from ..status import CHECKING, NEEDS_DECISION, READY, WORKING
 from ..telemetry import (
     AgentSessionInfo,
@@ -411,9 +413,68 @@ def format_rtk_gain_banner(rtk: RtkGainInfo) -> Text:
     return t
 
 
-def format_kpi_tok_context(snap: TelemetrySnapshot, inner_width: int = 28) -> Text:
-    """Token tab KPI 4: Clean key-value summary of Cost USD, latest Context Window, Harness & RTK."""
+def _limit_style(pct: float) -> str:
+    if pct >= 85:
+        return "bold #0b1120 on #f87171"
+    return "bold #fbbf24" if pct >= 60 else "#94a3b8"
+
+
+def format_rate_limits_header(snap: TelemetrySnapshot, now: float, show_weekly: bool = True) -> Text:
+    """Header chip: `5h 72% ↻1h20 · 7d 41%` (empty when Claude Code hasn't reported limits)."""
+    t = Text(no_wrap=True)
+    for key, label, _span in RATE_WINDOWS:
+        if key not in snap.rate_limits or (key == "seven_day" and not show_weekly):
+            continue
+        pct, reset = snap.rate_limits[key]
+        t.append("  ·  " if t.plain else "", style="#475569")
+        t.append(f"{label} {pct:.0f}%", style=_limit_style(pct))
+        if key == "five_hour":
+            t.append(f" ↻{fmt_eta(reset - now)}", style="#64748b")
+    return t
+
+
+def _limit_line(label: str, pct: float, reset: float, now: float, inner_width: int) -> Text:
+    line = Text(no_wrap=True)
+    line.append(f"{label} ", style="#94a3b8")
+    line.append_text(semantic_bar(pct / 100.0, width=6 if inner_width < 29 else 8))
+    line.append(f" {pct:.0f}%", style=_limit_style(pct) if pct >= 60 else "bold #34d399")
+    line.append(f" ↻{fmt_eta(reset - now)}", style="#64748b")
+    return line
+
+
+def _limit_pace(pct: float, reset: float, span: float, now: float) -> Text:
+    """Linear projection over the rolling window: when would 100% be hit at the current pace?"""
+    start = reset - span
+    elapsed = now - start
+    if pct < 1 or elapsed <= 0:
+        return Text("Ritmo 5h: holgado", style="#64748b", no_wrap=True)
+    hit_at = start + elapsed * 100.0 / pct
+    if hit_at >= reset:
+        return Text("Ritmo 5h: llega al reset", style="#34d399", no_wrap=True)
+    return Text(f"Agota 5h ~{dt.datetime.fromtimestamp(hit_at):%H:%M}", style="bold #fbbf24", no_wrap=True)
+
+
+def format_kpi_tok_context(snap: TelemetrySnapshot, inner_width: int = 28, now: Optional[float] = None) -> Text:
+    """Token tab KPI 4: Claude Code 5h/7d limits + cost when reported; else Cost, Context, Harness & RTK."""
     tok = snap.tokens
+    if snap.rate_limits:
+        now = time.time() if now is None else now
+        lines = [
+            _limit_line(label, *snap.rate_limits[key], now, inner_width)
+            for key, label, _span in RATE_WINDOWS
+            if key in snap.rate_limits
+        ]
+        if "five_hour" in snap.rate_limits:
+            lines.append(_limit_pace(*snap.rate_limits["five_hour"], RATE_WINDOWS[0][2], now))
+        cost = Text(no_wrap=True)
+        if tok.total_cost_usd > 0:
+            prefix = "~$" if tok.cost_estimated else "$"
+            cost.append(f"Costo: {prefix}{tok.total_cost_usd:.2f}", style="bold #34d399")
+        else:
+            cost.append("Costo: n/d", style="#64748b")
+        cost.append(f" ({len(tok.by_session)} ses.)", style="#94a3b8")
+        lines.append(cost)
+        return _fit_kpi_lines(lines[:4], inner_width)
     l1 = Text(no_wrap=True)
     l1.append("● ", style="bold #34d399")
     if tok.total_cost_usd > 0:
@@ -1657,7 +1718,7 @@ def format_subagent_graph(
 ) -> Text:
     """Render topology of workflows, phases, parallel subagents, and inter-agent messages (`CA-8`).
 
-    - `expanded=False`: Crisp sidebar tree tailored for `#agents-graph-box` (~30-34 cols), zero clipped status labels.
+    - `expanded=False`: Crisp narrow tree (~30-34 cols), zero clipped status labels.
     - `expanded=True`: Full-width studio Blueprint for Center Canvas (`g`), idle PTY preview, and `ZoomScreen` (`z`).
     """
     out = Text(no_wrap=True, overflow="ellipsis")
@@ -1717,6 +1778,8 @@ def format_subagent_graph(
         detail = tk.summary or (tk.tail_lines[-1] if tk.tail_lines else "")
         if detail.startswith("[") and "]" in detail and len(tk.tail_lines) > 1:
             detail = tk.tail_lines[-1]
+        if detail.strip().lower() in (key_l, raw_title.lower()):
+            detail = ""  # same as title: drop the echo line
         nodes.append(
             {
                 "name": role_name,
@@ -1889,23 +1952,22 @@ def format_subagent_graph(
             out.append(f"● SUBAGENTES ({len(nodes)})\n", style="bold #c46a6a")
             for idx, node in enumerate(nodes):
                 is_last = idx == len(nodes) - 1
-                br = "╰─► " if is_last else "├─► "
-                pipe = "    " if is_last else "│   "
-                out.append(br, style="bold #d9b15f")
-                out.append(f"[{node['agent_type']}] ", style="bold #c46a6a")
-                out.append(f"{node['name']}  ", style="bold #f8fafc")
-                out.append_text(status_text(node["status"]))
-                if node["dur"]:
-                    out.append(f"  ·  ⏱ {node['dur']}", style="#8aa8cc")
-                if node["tools"]:
-                    out.append(f"  ·  ⚡ {node['tools']} tools", style="#94a3b8")
+                br = "╰─ " if is_last else "├─ "
+                pipe = "   " if is_last else "│  "
+                s_icon, s_style = _STATUS_LOOK.get(node["status"], ("·", "#94a3b8"))
+                metrics = " · ".join(b for b in (node["dur"], f"{node['tools']}t" if node["tools"] else "") if b)
+                role = _clip(node["agent_type"], 14)
+                name_w = max(12, w - len(br) - len(role) - len(metrics) - 6)
+                out.append(br, style="#2f4058")
+                out.append(f"{s_icon} ", style=s_style)
+                out.append(f"{role} ", style="#c46a6a")
+                out.append(f"{_clip(node['name'], name_w)}", style="bold #f8fafc")
+                if metrics:
+                    out.append(f"  {metrics}", style="#8aa8cc")
                 out.append("\n")
                 if node["detail"]:
-                    out.append(pipe, style="#2f4058")
-                    arrow = "╰─◄ " if node["status"] in ("finished", "completed", "done") else "╰─► "
-                    a_col = "#34d399" if node["status"] in ("finished", "completed", "done") else "#fbbf24"
-                    out.append(arrow, style=f"bold {a_col}")
-                    out.append(_clip(node["detail"], max(40, w - 10)) + "\n", style="#94a3b8")
+                    out.append(pipe + "  ", style="#2f4058")
+                    out.append(_clip(node["detail"], max(20, w - 6)) + "\n", style="#64748b")
         elif not wf_tasks:
             out.append("○ Sin subagentes ni workflows delegados\n", style="bold #94a3b8")
             out.append("  Ejecución inline directa\n", style="#64748b")
