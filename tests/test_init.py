@@ -165,7 +165,7 @@ class TestBootstrap(unittest.TestCase):
 
 
     def test_update_refreshes_only_our_git_hook(self):
-        from dass_aos.bootstrap import GIT_PRE_COMMIT
+        from dass_aos.bootstrap import GIT_HOOKS, GIT_PRE_COMMIT
         from dass_aos.update import update_project
 
         hooks = self.temp_dir / ".git" / "hooks"
@@ -173,8 +173,11 @@ class TestBootstrap(unittest.TestCase):
         init_project(self.temp_dir, project_name="demo", tools=["claude-code"])
         hook = hooks / "pre-commit"
         hook.write_text("#!/bin/sh\nPY=$(command -v python3 || command -v python)\n\"$PY\" .aos/hooks/pre_commit.py\n", encoding="utf-8")
+        (hooks / "pre-push").unlink()
         update_project(self.temp_dir)
         self.assertEqual(hook.read_text(encoding="utf-8"), GIT_PRE_COMMIT)
+        self.assertEqual((hooks / "pre-push").read_text(encoding="utf-8"), GIT_HOOKS["pre-push"])  # installed when absent
+        self.assertIn("--push", GIT_HOOKS["pre-push"])
         hook.write_text("#!/bin/sh\nhusky run\n", encoding="utf-8")  # foreign hook: untouched
         update_project(self.temp_dir)
         self.assertEqual(hook.read_text(encoding="utf-8"), "#!/bin/sh\nhusky run\n")

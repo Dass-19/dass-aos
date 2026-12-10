@@ -10,15 +10,21 @@ from .constants import AOS_DIR_NAME, DEFAULT_DENY_PATHS, TEMPLATES_DIR, TOOL_FIL
 from .sync import detect_tools, read_config, sync_all_instructions
 from .verifier import detect_stack_commands
 
-# Git hook: delegates to .aos/hooks/pre_commit.py; never blocks a commit if python is missing.
-# Probes each candidate: on Windows `python3` can be the Microsoft Store alias, present but unusable.
-GIT_PRE_COMMIT = (
-    "#!/bin/sh\n"
-    "PY=''\n"
-    "for c in python3 python py; do \"$c\" -c '' >/dev/null 2>&1 && { PY=$c; break; }; done\n"
-    "[ -n \"$PY\" ] || { echo '[DASS-AOS] python no encontrado, se omite verify'; exit 0; }\n"
-    '"$PY" .aos/hooks/pre_commit.py\n'
-)
+
+def _git_shim(arg: str = "") -> str:
+    """Git hook shim delegating to .aos/hooks/pre_commit.py; never blocks if python is missing.
+    Probes each candidate: on Windows `python3` can be the Microsoft Store alias, present but unusable."""
+    return (
+        "#!/bin/sh\n"
+        "PY=''\n"
+        "for c in python3 python py; do \"$c\" -c '' >/dev/null 2>&1 && { PY=$c; break; }; done\n"
+        "[ -n \"$PY\" ] || { echo '[DASS-AOS] python no encontrado, se omite verify'; exit 0; }\n"
+        f'"$PY" .aos/hooks/pre_commit.py{arg}\n'
+    )
+
+
+GIT_PRE_COMMIT = _git_shim()  # secrets guard + lint (fast)
+GIT_HOOKS = {"pre-commit": GIT_PRE_COMMIT, "pre-push": _git_shim(" --push")}  # pre-push: full verify
 
 
 def copy_missing(src: Path, dst: Path) -> None:
@@ -112,13 +118,15 @@ def init_project(
     # 5. Sync agent instruction files in project root (also ensures the .gitignore entries)
     sync_results = sync_all_instructions(project_root)
 
-    # 6. Install git pre-commit hook if a repo exists and no hook is present
-    git_pre_commit = project_root / ".git" / "hooks" / "pre-commit"
-    if git_pre_commit.parent.exists() and not git_pre_commit.exists():
-        try:
-            git_pre_commit.write_bytes(GIT_PRE_COMMIT.encode("utf-8"))
-        except OSError:
-            pass
+    # 6. Install git hooks (pre-commit, pre-push) if a repo exists and the hook is absent
+    hooks_dir = project_root / ".git" / "hooks"
+    for hook_name, body in GIT_HOOKS.items():
+        hook = hooks_dir / hook_name
+        if hooks_dir.exists() and not hook.exists():
+            try:
+                hook.write_bytes(body.encode("utf-8"))
+            except OSError:
+                pass
 
     # 7. Native files last: a broken project role must not leave the rest of init undone
     native_results = {}

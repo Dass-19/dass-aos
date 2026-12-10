@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
-"""DASS-AOS git pre-commit hook.
+"""DASS-AOS git hooks (pre-commit and pre-push share this script).
 
-Two independent checks:
+pre-commit (fast, every commit):
 1. `deny_paths` from `.aos/config.json`: refuses to commit secrets (`.env`, keys, `.ssh/`...).
    A pattern starting with `!` is an exception (`!.env.example`).
    This one runs even when DASS-AOS is not installed in the current Python.
-2. `aos verify`: project linters and tests. Skipped with a message if DASS-AOS is missing,
-   so the hook never blocks a commit for a tooling reason.
+2. `aos verify --type lint`: linters only (seconds).
 
-Bypass (deliberate, not accidental): `git commit --no-verify`.
+pre-push (`--push`, once per push): full `aos verify` (linters + tests), so broken code
+never reaches the remote without paying the test suite on every commit.
+
+`aos verify` is skipped with a message if DASS-AOS is missing, so a hook never blocks
+for a tooling reason. Bypass (deliberate, not accidental): `--no-verify`.
 """
 from __future__ import annotations
 
@@ -61,18 +64,23 @@ def blocked(files: list[str], patterns: list[str]) -> list[tuple[str, str]]:
     ]
 
 
-def run_verify() -> int:
+def run_verify(push: bool = False) -> int:
     if importlib.util.find_spec("dass_aos") is None:
         print("[DASS-AOS] dass-aos no esta instalado en este Python; se omite verify (pip install dass-aos).")
         return 0
-    print("[DASS-AOS] Ejecutando verificacion pre-commit...")
-    res = subprocess.run([sys.executable, "-m", "dass_aos", "verify"], check=False)
+    stage = "pre-push (lint + tests)" if push else "pre-commit (lint)"
+    print(f"[DASS-AOS] Ejecutando verificacion {stage}...")
+    cmd = [sys.executable, "-m", "dass_aos", "verify"] + ([] if push else ["--type", "lint"])
+    res = subprocess.run(cmd, check=False)
     if res.returncode != 0:
-        print("[DASS-AOS] La verificacion fallo. Corrige los problemas antes de commitear.", file=sys.stderr)
+        action = "pushear" if push else "commitear"
+        print(f"[DASS-AOS] La verificacion fallo. Corrige los problemas antes de {action}.", file=sys.stderr)
     return res.returncode
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
+    if "--push" in (sys.argv[1:] if argv is None else argv):
+        return run_verify(push=True)
     patterns = deny_paths()
     hits = blocked(staged_files(), patterns)
     if hits:

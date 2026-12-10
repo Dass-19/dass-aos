@@ -21,6 +21,16 @@ class TestPreCommitGuard(unittest.TestCase):
     def setUpClass(cls):
         cls.hook = load_hook()
 
+    def test_commit_runs_lint_only_and_push_runs_full_verify(self):
+        from unittest import mock
+
+        calls = []
+        with mock.patch.object(self.hook, "staged_files", return_value=[]), \
+                mock.patch.object(self.hook.subprocess, "run", side_effect=lambda cmd, **kw: (calls.append(cmd[3:]), mock.Mock(returncode=0))[1]):
+            self.assertEqual(self.hook.main([]), 0)
+            self.assertEqual(self.hook.main(["--push"]), 0)
+        self.assertEqual(calls, [["verify", "--type", "lint"], ["verify"]])
+
     def test_env_and_credentials_are_blocked(self):
         for path in [".env", "config/.env", ".env.production", "certs/server.pem", "keys/id_rsa", ".ssh/config"]:
             self.assertTrue(self.hook.blocked([path], DEFAULT_DENY_PATHS), path)
