@@ -341,16 +341,36 @@ def _init_schema(conn: sqlite3.Connection, embed_dim: Optional[int], model_name:
     conn.commit()
 
 
-def _schema_needs_rebuild(conn: sqlite3.Connection, want_model: str) -> bool:
+def _read_meta(conn: sqlite3.Connection) -> Dict[str, str]:
     try:
-        rows = dict(conn.execute("SELECT key, value FROM meta").fetchall())
+        return dict(conn.execute("SELECT key, value FROM meta").fetchall())
     except sqlite3.OperationalError:
-        return True
-    if rows.get("schema_version") != SCHEMA_VERSION:
-        return True
-    if rows.get("embedder_model") != want_model:
-        return True
-    return False
+        return {}
+
+
+def _add_vec_table(conn: sqlite3.Connection, embedder: Embedder) -> None:
+    """Upgrade a lexical-only DB in place; `_backfill_vectors` then embeds every chunk."""
+    probe = embedder.embed_texts(["probe"])
+    dim = len(probe[0]) if probe else 0
+    if not dim:
+        return
+    conn.execute(f"CREATE VIRTUAL TABLE IF NOT EXISTS chunks_vec USING vec0(chunk_id INTEGER PRIMARY KEY, embedding float[{dim}])")
+    conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES ('embedder_model', ?)", (embedder.model_name,))
+    conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES ('embed_dim', ?)", (str(dim),))
+
+
+def _backfill_vectors(conn: sqlite3.Connection, embedder: Embedder) -> int:
+    """Embed chunks without a vector (new, or changed during a lexical-only pass)."""
+    rows = conn.execute(
+        "SELECT c.id, f.title, c.section, c.content FROM chunks c JOIN chunks_fts f ON f.rowid = c.id "
+        "WHERE c.id NOT IN (SELECT chunk_id FROM chunks_vec)"
+    ).fetchall()
+    if not rows:
+        return 0
+    vectors = embedder.embed_texts([f"{r[1]}\n{r[2]}\n{r[3]}" for r in rows])
+    for row, vec in zip(rows, vectors):
+        conn.execute("INSERT INTO chunks_vec(chunk_id, embedding) VALUES (?, ?)", (int(row[0]), _pack_vec(vec)))
+    return len(rows)
 
 
 def _pack_vec(vec: Sequence[float]) -> bytes:
@@ -399,17 +419,32 @@ def index_knowledge(
         db_path.unlink()
 
     conn = _connect(db_path, sqlite_vec_mod if has_vec else None)
+    vec_table = has_vec  # chunks_vec exists and is writable on this connection
     try:
-        if _schema_needs_rebuild(conn, want_model):
+        meta = _read_meta(conn)
+        db_model = meta.get("embedder_model", "none")
+        same_schema = meta.get("schema_version") == SCHEMA_VERSION
+        if not has_vec and same_schema and db_model != "none":
+            # Lexical pass (session refresh) on a vector DB: keep the vectors. Only the
+            # sqlite-vec extension is loaded (cheap, no model) so stale vectors can be deleted;
+            # changed chunks get embedded by the next hybrid pass (`_backfill_vectors`).
+            try:
+                import sqlite_vec as vec_ext  # type: ignore
+
+                conn.close()
+                conn = _connect(db_path, vec_ext)
+                vec_table = True
+            except Exception:
+                pass
+        if not same_schema or (has_vec and db_model not in ("none", want_model)) or (not vec_table and db_model != "none"):
             conn.close()
             if db_path.exists():
                 db_path.unlink()
             conn = _connect(db_path, sqlite_vec_mod if has_vec else None)
-            embed_dim: Optional[int] = None
-            if has_vec:
-                probe = embedder.embed_texts(["probe"])
-                embed_dim = len(probe[0]) if probe else 0
-            _init_schema(conn, embed_dim if embed_dim else None, want_model)
+            _init_schema(conn, None, "none")
+            db_model = "none"
+        if has_vec and db_model == "none":
+            _add_vec_table(conn, embedder)
 
         existing = {
             r["path"]: (r["mtime"], r["sha256"])
@@ -420,10 +455,9 @@ def index_knowledge(
 
         reindexed = 0
         for stale in set(existing) - current_paths:
-            _delete_document(conn, stale, has_vec)
+            _delete_document(conn, stale, vec_table)
             reindexed += 1
 
-        pending_vecs: List[Tuple[int, str]] = []
         for path, kind in files:
             rel = path.relative_to(project_root).as_posix()
             mtime = path.stat().st_mtime
@@ -437,7 +471,7 @@ def index_knowledge(
                 conn.execute("UPDATE documents SET mtime = ? WHERE path = ?", (mtime, rel))
                 continue
 
-            _delete_document(conn, rel, has_vec)
+            _delete_document(conn, rel, vec_table)
             meta, chunks = _extract_chunks(project_root, path, kind, raw)
             conn.execute(
                 "INSERT INTO documents(path, kind, title, status, severity, tags, mtime, sha256) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
@@ -462,14 +496,10 @@ def index_knowledge(
                     "INSERT INTO chunks_fts(rowid, content, title, section, tags) VALUES (?, ?, ?, ?, ?)",
                     (cid, ch.content, ch.title, ch.section, ch.tags),
                 )
-                if has_vec:
-                    pending_vecs.append((cid, f"{ch.title}\n{ch.section}\n{ch.content}"))
             reindexed += 1
 
-        if has_vec and pending_vecs:
-            vectors = embedder.embed_texts([txt for _, txt in pending_vecs])
-            for (cid, _), vec in zip(pending_vecs, vectors):
-                conn.execute("INSERT INTO chunks_vec(chunk_id, embedding) VALUES (?, ?)", (cid, _pack_vec(vec)))
+        if has_vec:
+            _backfill_vectors(conn, embedder)
 
         conn.commit()
         return len(files), reindexed, mode

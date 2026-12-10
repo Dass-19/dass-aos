@@ -136,6 +136,46 @@ class TestLocalKnowledgeRAG(unittest.TestCase):
         self.assertEqual(resp.mode, "hybrid")
         self.assertTrue(resp.results)
 
+    def test_lexical_refresh_keeps_vectors_and_hybrid_backfills_only_changes(self):
+        try:
+            import sqlite_vec
+        except ImportError:
+            self.skipTest("optional sqlite-vec not installed")
+        from dass_aos.rag import Embedder
+
+        class CountingEmbedder(Embedder):
+            model_name = "fake-4d"
+            embedded = 0
+
+            def embed_texts(self, texts):
+                CountingEmbedder.embedded += len(texts)
+                return [[float(len(t) % 7), 1.0, 0.5, 0.25] for t in texts]
+
+        emb = CountingEmbedder()
+        index_knowledge(self.temp_dir, embedder=emb, sqlite_vec_mod=sqlite_vec)
+        first = CountingEmbedder.embedded
+        self.assertGreater(first, 1)
+
+        adr = self.aos_dir / "decisions/ADR-001-outbox.md"
+        adr.write_text("# ADR-001: Outbox\n\n## Decisión\nRetry exponencial.\n", encoding="utf-8")
+        os.utime(adr, (adr.stat().st_mtime + 5, adr.stat().st_mtime + 5))
+        _, _, mode = index_knowledge(self.temp_dir, fast=True)  # session refresh
+        self.assertEqual(mode, "lexical")
+
+        CountingEmbedder.embedded = 0
+        index_knowledge(self.temp_dir, embedder=emb, sqlite_vec_mod=sqlite_vec)
+        import sqlite3
+
+        conn = sqlite3.connect(str(self.aos_dir / ".cache" / "context.db"))
+        try:
+            adr_chunks = conn.execute("SELECT count(*) FROM chunks WHERE doc_path LIKE '%ADR-001%'").fetchone()[0]
+            model = conn.execute("SELECT value FROM meta WHERE key='embedder_model'").fetchone()[0]
+        finally:
+            conn.close()
+        self.assertEqual(model, "fake-4d")  # lexical pass did not wipe the vector DB
+        self.assertEqual(CountingEmbedder.embedded, adr_chunks)  # only the changed doc is re-embedded
+        self.assertLess(adr_chunks, first)
+
     def test_ensure_gitignore_adds_aos_cache(self):
         (self.temp_dir / ".git").mkdir()
         (self.temp_dir / ".gitignore").write_text(".aos/native/\n", encoding="utf-8")
