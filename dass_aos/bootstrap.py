@@ -10,10 +10,13 @@ from .constants import AOS_DIR_NAME, DEFAULT_DENY_PATHS, TEMPLATES_DIR, TOOL_FIL
 from .sync import detect_tools, read_config, sync_all_instructions
 from .verifier import detect_stack_commands
 
-# Git hook: delegates to .aos/hooks/pre_commit.py; never blocks a commit if python is missing
+# Git hook: delegates to .aos/hooks/pre_commit.py; never blocks a commit if python is missing.
+# Probes each candidate: on Windows `python3` can be the Microsoft Store alias, present but unusable.
 GIT_PRE_COMMIT = (
     "#!/bin/sh\n"
-    "PY=$(command -v python3 || command -v python) || { echo '[DASS-AOS] python no encontrado, se omite verify'; exit 0; }\n"
+    "PY=''\n"
+    "for c in python3 python py; do \"$c\" -c '' >/dev/null 2>&1 && { PY=$c; break; }; done\n"
+    "[ -n \"$PY\" ] || { echo '[DASS-AOS] python no encontrado, se omite verify'; exit 0; }\n"
     '"$PY" .aos/hooks/pre_commit.py\n'
 )
 

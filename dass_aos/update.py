@@ -7,6 +7,7 @@ import shutil
 from pathlib import Path
 from typing import Dict, List
 
+from .bootstrap import GIT_PRE_COMMIT
 from .constants import AOS_DIR_NAME, DEFAULT_DENY_PATHS, TEMPLATES_DIR, VERSION, configure_utf8_output
 from .native import ADAPTERS, get_adapter
 from .sync import sync_all_instructions, sync_engine_docs
@@ -130,6 +131,16 @@ def update_project(project_root: Path) -> Dict[str, object]:
     if not pre_commit_target.exists() or pre_commit_target.read_text(encoding="utf-8") != pre_commit_src.read_text(encoding="utf-8"):
         shutil.copy2(pre_commit_src, pre_commit_target)
         changes.append("actualizado hook pre_commit.py (inspección de secretos deny_paths)")
+
+    # 5b. Refresh the git shim only when it is ours (delegates to .aos/hooks/pre_commit.py)
+    git_hook = project_root / ".git" / "hooks" / "pre-commit"
+    try:
+        current_hook = git_hook.read_text(encoding="utf-8") if git_hook.is_file() else ""
+    except OSError:
+        current_hook = ""
+    if ".aos/hooks/pre_commit.py" in current_hook and current_hook != GIT_PRE_COMMIT:
+        git_hook.write_bytes(GIT_PRE_COMMIT.encode("utf-8"))
+        changes.append("actualizado .git/hooks/pre-commit (detección robusta de python)")
 
     # 6. Copy canonical skill bin scripts if missing
     for f in (TEMPLATES_DIR / "skills" / "bin").glob("*.py"):
