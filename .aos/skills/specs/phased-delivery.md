@@ -58,16 +58,16 @@ El tamaño se decide por **riesgo** (datos, seguridad, contratos compartidos, co
 - Lo que tenga un valor por defecto razonable no se pregunta: se decide y se dice.
 - Anota cada respuesta en el *Discovery Trail* del plan. Una pregunta registrada sin `Decisión:` deja el trabajo en `Needs decision`.
 
-## 3. Plan y diseño (rol `architect`)
+## 3. Plan y diseño
 1. `aos plan new feature --title "<título>"` y rellena el plan en `.aos/plans/active/NNN-*.md`: Definition of Done medible, riesgo esperado y fases atómicas, **cada una con su línea `Gate:`**. Enlaza el PRD y el TRD.
 2. Si van a trabajar varios agentes, escribe al lado `NNN-<slug>.design.md` con los nombres exactos de archivos, funciones y claves, las decisiones verificadas y los comandos de comprobación. Es el contexto que comparten: si algo cambia, se actualiza ahí. **El requisito se cita por ruta y sección, nunca se parafrasea**.
 3. Un ADR en `.aos/decisions/` por cada decisión transversal nueva.
 4. Presenta el plan y **espera la aprobación** antes de escribir código, salvo que el usuario haya pedido trabajar de corrido.
 
-## 4. Implementación por fases (rol `app-builder`)
+## 4. Implementación por fases
 - **En orden de dependencias** (por ejemplo: infraestructura → datos → backend → interfaz). Una fase no empieza hasta que la anterior pasa sus gates.
 - **Test-first**: cada regla pedida deja una comprobación RED **antes** de implementarla, y una comprobación de que el comportamiento previo que no debía cambiar sigue igual. Una prueba no vista fallar no demuestra nada.
-- Un agente por fase, con el plan, el documento de diseño y la documentación de su capa.
+- Por defecto, inline. Delega una fase solo cuando su contexto se separa limpio del resto (otra capa, archivos disjuntos) o cuando el tuyo se acerca al límite. El subagente recibe el plan, el documento de diseño y la documentación de su capa. `.aos/agents/` sirve como lectura bajo demanda, no como reparto obligatorio.
 - **En paralelo, solo con archivos disjuntos** y con el motivo de delegación nombrado. Si hace falta, una fase "esqueleto" fija antes los puntos de integración (tipos, rutas, claves) para que las fases paralelas no editen los mismos archivos.
 - El contrato (`.aos/contracts/`) se fija antes de las capas que lo consumen y no cambia sin volver a esa fase.
 - Cada fase deja la app funcionando, no a medias.

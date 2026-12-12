@@ -69,7 +69,7 @@ def refresh_hook(project_root: Path, stdin: bytes) -> str:
         from ..memory import run_memory_refresh  # ponytail: defer import so seen turns exit in ~25ms
 
         with redirect_stdout(io.StringIO()):
-            text = run_memory_refresh(project_root)
+            text = run_memory_refresh(project_root, tool="antigravity")
         seen_file.parent.mkdir(parents=True, exist_ok=True)
         seen_file.write_text("\n".join((seen + [conversation])[-SEEN_KEEP:]) + "\n", encoding="utf-8")
         return json.dumps({"injectSteps": [{"ephemeralMessage": text}]}, ensure_ascii=False)

@@ -4,6 +4,7 @@ type: agent-role
 status: evergreen
 role: "Revisor de Código y Seguridad"
 description: "Audita código, estándares y seguridad antes de dar un cambio por listo; solo reporta, no edita. Úsalo tras cada cambio relevante."
+delegable: true
 tools_allowed: ["read", "search", "shell:git", "shell:aos", "mcp:codebase-memory", "mcp:context7"]
 constraints:
   - "No modificar archivos directamente"

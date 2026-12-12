@@ -113,5 +113,55 @@ class TestDoctor(unittest.TestCase):
         self.assertIn("error", levels(findings, "broken.json"))
 
 
+
+class TestHarnessAntipatterns(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = Path(tempfile.mkdtemp())
+        init_project(self.temp_dir, project_name="lint-project", tools=["claude-code", "antigravity"])
+
+    def tearDown(self):
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
+
+    def lint(self):
+        from dass_aos.doctor import check_harness_antipatterns
+
+        return check_harness_antipatterns(self.temp_dir)
+
+    def test_shipped_templates_are_clean(self):
+        self.assertEqual([f for f in self.lint() if f.level != "info"], [])
+
+    def test_flags_boosters_delegation_rituals_and_scripted_reasoning(self):
+        skill = self.temp_dir / ".aos" / "skills" / "specs" / "bad.md"
+        skill.write_text(
+            "---\nname: bad\ndescription: x\ncost: on-demand\n---\n"
+            "IMPORTANT: you MUST read this.\n"
+            "Usa un agente por fase.\n"
+            "Double-check your work before answering.\n"
+            "Think step by step inside <brainstorm> tags.\n"
+            "CRITICAL limit kept on purpose. <!-- aos-lint: ok -->\n",
+            encoding="utf-8",
+        )
+        found = [f for f in self.lint() if f.area == "bad.md"]
+        msgs = " | ".join(f.message for f in found)
+        for kind in ("refuerzo", "delegación obligatoria", "ritual de verificación", "razonamiento guionizado"):
+            self.assertIn(kind, msgs)
+        self.assertNotIn("CRITICAL", msgs)  # marked exception
+        self.assertTrue(found and all(f.level == "warn" for f in found))
+
+    def test_standard_profile_instruction_file_is_not_linted_minimal_is(self):
+        import json
+
+        config = self.temp_dir / ".aos" / "config.json"
+        data = json.loads(config.read_text(encoding="utf-8"))
+        data["harness_profile"] = {"claude-code": "minimal", "antigravity": "standard"}
+        config.write_text(json.dumps(data), encoding="utf-8")
+        for name in ("CLAUDE.md", "GEMINI.md"):
+            path = self.temp_dir / name
+            path.write_text(path.read_text(encoding="utf-8") + "\nIMPORTANT: siempre delega.\n", encoding="utf-8")
+        areas = {f.area for f in self.lint() if f.level == "warn"}
+        self.assertIn("CLAUDE.md", areas)
+        self.assertNotIn("GEMINI.md", areas)
+
+
 if __name__ == "__main__":
     unittest.main()

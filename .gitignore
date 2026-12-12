@@ -71,10 +71,6 @@ test-client/
 
 # >>> DASS-AOS adapt-native: claude-code (generado, no editar) >>>
 .claude/agents/adversarial-verifier.md
-.claude/agents/app-builder.md
-.claude/agents/architect.md
-.claude/agents/qa-tester.md
-.claude/agents/refactorer.md
 .claude/agents/reviewer.md
 .claude/agents/security-auditor.md
 .claude/settings.local.json

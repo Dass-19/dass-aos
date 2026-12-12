@@ -1,5 +1,5 @@
 # Hook de Post-Tarea (Post-Task)
-> Obligatorio antes de dar una tarea activa por concluida.
+> Objetivo: dar la tarea por terminada solo con evidencia de que cumple sus criterios. Es una comprobación final, no una revisión de cada paso intermedio.
 
 1. **Verificación**:
    - Ejecutar los linters y pruebas del proyecto:

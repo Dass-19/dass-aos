@@ -11,6 +11,7 @@ runtime cost class — always-on prose (the managed block), on-demand (skills), 
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, List
@@ -167,6 +168,60 @@ def check_always_on_budget(project_root: Path) -> List[Finding]:
     return out
 
 
+# Harness anti-patterns that cost tokens without accuracy on current models (PRD 004 · CA-5,
+# "Unhobbling agent harnesses", claude.dev 2026-12-08). Case-sensitive boosters: a lowercase
+# "nunca" stated with its reason is a legitimate safeguard, not a booster. Words next to `/` or a
+# backtick are data (severity lists like HIGH/CRITICAL, code spans), not emphasis.
+ANTIPATTERNS = (
+    ("refuerzo", re.compile(r"(?<![/`])\b(?:IMPORTANT|MUST|CRITICAL|OBLIGATORI[OA]S?|Obligatori[oa]s?)\b(?![/`])|be extra careful|ten (?:mucho|extremo) cuidado")),
+    ("delegación obligatoria", re.compile(r"un agente por fase|asumir rol|declarar\W+(?:\w+\W+){0,4}rol\b|siempre delega|delega siempre|always delegate", re.I)),
+    ("ritual de verificación", re.compile(r"double[- ]check|vuelve a comprobar|revisa dos veces|verifica dos veces|verifica antes de cerrar", re.I)),
+    ("razonamiento guionizado", re.compile(r"<brainstorm>|<thinking>|think step by step|piensa paso a paso|escribe tu razonamiento", re.I)),
+)
+LINT_OK_MARK = "aos-lint: ok"
+
+
+def _lint_text(text: str) -> Dict[str, List[str]]:
+    hits: Dict[str, List[str]] = {}
+    for line in text.splitlines():
+        if LINT_OK_MARK in line:
+            continue
+        for kind, rx in ANTIPATTERNS:
+            m = rx.search(line)
+            if m:
+                hits.setdefault(kind, []).append(m.group(0))
+    return hits
+
+
+def check_harness_antipatterns(project_root: Path) -> List[Finding]:
+    """Structure written for earlier models: boosters, forced delegation, rituals, scripted reasoning.
+
+    Instruction files under `harness_profile: standard` keep an explicit lifecycle on purpose
+    (guided profile), so only `minimal` ones are linted. Diagnosis only: warn, never error.
+    """
+    from .sync import resolve_harness_profile
+
+    targets: List[Path] = []
+    for sub in ("hooks", "agents", "skills/specs"):
+        targets.extend(_spec_files(project_root / AOS_DIR_NAME / sub))
+    for filename in sorted({TOOL_FILES[t] for t in configured_tools(project_root)}):
+        try:
+            if resolve_harness_profile(project_root, filename) == "minimal":
+                targets.append(project_root / filename)
+        except ValueError:
+            continue  # invalid profile is reported by the always-on check
+    out: List[Finding] = []
+    for path in targets:
+        try:
+            hits = _lint_text(path.read_text(encoding="utf-8", errors="replace"))
+        except OSError:
+            continue
+        for kind, words in hits.items():
+            sample = ", ".join(f"`{w}`" for w in dict.fromkeys(words))
+            out.append(Finding("warn", path.name, f"{kind} ×{len(words)} ({sample}): di cuándo aplica y por qué, o marca `{LINT_OK_MARK}`"))
+    return out
+
+
 def check_tools_allowed(project_root: Path) -> List[Finding]:
     try:
         validate_tools_allowed(project_root)
@@ -248,6 +303,7 @@ CHECKS = (
     check_shadowed_skills,
     check_orphan_locals,
     check_always_on_budget,
+    check_harness_antipatterns,
     check_tools_allowed,
     check_native_status,
     check_specs,

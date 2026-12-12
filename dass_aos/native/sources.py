@@ -17,6 +17,7 @@ class Role:
     description: str
     tools_allowed: List[str]
     body: str
+    delegable: bool = False  # only roles that enforce a tool boundary become native subagents
 
 
 @dataclass
@@ -64,7 +65,7 @@ def roles(project_root: Path) -> List[Role]:
         if p.stem.endswith(".local"):
             continue
         front, body = read_doc(p)
-        out.append(Role(p.stem, field(front, "description") or "", field(front, "tools_allowed") or [], strip_marker(body)))
+        out.append(Role(p.stem, field(front, "description") or "", field(front, "tools_allowed") or [], strip_marker(body), field(front, "delegable") is True))
     return out
 
 

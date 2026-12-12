@@ -18,6 +18,59 @@ class TestMemory(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.temp_dir, ignore_errors=True)
 
+    def test_resources_line_claude_shows_time_limits_and_recent_tokens(self):
+        import json
+        import time
+
+        from dass_aos.memory import resources_line
+        from dass_aos.telemetry import _encode_claude_cwd
+
+        home = self.temp_dir / "claude_home"
+        now = time.time()
+        home.mkdir()
+        (home / "aos-rate-limits.json").write_text(json.dumps({
+            "five_hour": {"used_percentage": 72.4, "resets_at": now + 4800},
+            "seven_day": {"used_percentage": 41, "resets_at": now + 86400},
+        }), encoding="utf-8")
+        proj = home / "projects" / _encode_claude_cwd(self.temp_dir.resolve())
+        proj.mkdir(parents=True)
+        usage = {"input_tokens": 1000, "output_tokens": 500, "cache_read_input_tokens": 0}
+        (proj / "s1.jsonl").write_text(json.dumps({
+            "type": "assistant", "requestId": "r1",
+            "message": {"id": "m1", "model": "claude-opus-5-5", "usage": usage, "content": []},
+        }) + "\n", encoding="utf-8")
+        subs = proj / "s1" / "subagents"
+        subs.mkdir(parents=True)
+        (subs / "agent-a.jsonl").write_text(json.dumps({
+            "type": "assistant", "requestId": "r2",
+            "message": {"id": "m2", "model": "claude-opus-5-5", "usage": usage, "content": []},
+        }) + "\n", encoding="utf-8")
+
+        line = resources_line(self.temp_dir, tool="claude-code", claude_home=home)
+        self.assertRegex(line, r"hora \d{4}-\d{2}-\d{2} \d{2}:\d{2}")
+        self.assertIn("5h 72%", line)
+        self.assertIn("7d 41%", line)
+        self.assertIn("sesiones activas 24h 3.0k", line)  # main 1.5k + subagent 1.5k
+
+    def test_resources_line_degrades_without_sources_and_for_antigravity(self):
+        from dass_aos.memory import resources_line
+
+        empty = self.temp_dir / "empty_home"
+        line = resources_line(self.temp_dir, tool="claude-code", claude_home=empty)
+        self.assertTrue(line.startswith("hora "))
+        self.assertNotIn("5h", line)
+        self.assertNotIn("tokens", line)
+        agy = resources_line(self.temp_dir, tool="antigravity", claude_home=empty)
+        self.assertNotIn("Claude", agy)
+
+    def test_refresh_includes_resources_section(self):
+        with mock.patch("dass_aos.memory.resources_line", return_value="hora 2026-12-11 10:00"):
+            out = run_memory_refresh(self.temp_dir)
+            brief = run_memory_refresh(self.temp_dir, brief=True)
+        self.assertIn("Recursos", out)
+        self.assertIn("hora 2026-12-11 10:00", out)
+        self.assertIn("hora 2026-12-11 10:00", brief)
+
     def test_lessons_ledger_skips_header_and_placeholders(self):
         lessons_dir = self.temp_dir / AOS_DIR_NAME / "knowledge" / "lessons"
         lessons_dir.mkdir(parents=True, exist_ok=True)

@@ -220,6 +220,48 @@ class TestEngineDocs(unittest.TestCase):
         with self.assertRaises(ValueError):
             resolve_harness_profile(self.temp_dir)
 
+    def test_harness_profile_per_tool_object(self):
+        from dass_aos.sync import build_managed_block, resolve_harness_profile
+
+        config = self.temp_dir / ".aos" / "config.json"
+        data = json.loads(config.read_text(encoding="utf-8"))
+        data["harness_profile"] = {"claude-code": "minimal", "antigravity": "standard"}
+        config.write_text(json.dumps(data), encoding="utf-8")
+        self.assertEqual(resolve_harness_profile(self.temp_dir, "CLAUDE.md"), "minimal")
+        self.assertEqual(resolve_harness_profile(self.temp_dir, "GEMINI.md"), "standard")
+        self.assertEqual(resolve_harness_profile(self.temp_dir, "AGENTS.md"), "standard")  # no key, no default
+        self.assertNotIn("Ciclo de Vida Obligatorio", build_managed_block("CLAUDE.md", self.temp_dir))
+        self.assertIn("Ciclo de Vida", build_managed_block("GEMINI.md", self.temp_dir))
+
+        data["harness_profile"] = {"default": "minimal", "antigravity": "standard"}
+        config.write_text(json.dumps(data), encoding="utf-8")
+        self.assertEqual(resolve_harness_profile(self.temp_dir, "AGENTS.md"), "minimal")
+
+        for bad in (
+            {"claude-code": "turbo"},
+            {"no-such-tool": "minimal"},
+            ["minimal"],
+            {"default": ["minimal"]},  # unhashable value: ValueError, not TypeError
+            {"gemini-cli": "standard", "antigravity": "minimal"},  # same GEMINI.md, conflicting profiles
+        ):
+            data["harness_profile"] = bad
+            config.write_text(json.dumps(data), encoding="utf-8")
+            with self.assertRaises(ValueError, msg=repr(bad)):
+                resolve_harness_profile(self.temp_dir, "CLAUDE.md")
+
+    def test_minimal_block_states_goal_and_why_without_boosters(self):
+        from dass_aos.sync import build_managed_block
+
+        config = self.temp_dir / ".aos" / "config.json"
+        data = json.loads(config.read_text(encoding="utf-8"))
+        data["harness_profile"] = "minimal"
+        config.write_text(json.dumps(data), encoding="utf-8")
+        block = build_managed_block("CLAUDE.md", self.temp_dir)
+        for booster in ("Obligatorio", "OBLIGATORIO", "IMPORTANT", "MUST", "CRITICAL"):
+            self.assertNotIn(booster, block)
+        for kept in ("contracts", "Evidencia es dato", "aos verify", "adversarial-review", "phased-delivery"):
+            self.assertIn(kept, block)
+
 
 if __name__ == "__main__":
     unittest.main()

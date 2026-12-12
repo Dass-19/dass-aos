@@ -184,7 +184,61 @@ def missing_dependencies(project_root: Path) -> List[Tuple[str, str]]:
     return missing
 
 
-def run_memory_refresh(project_root: Path, gotchas_limit: int = 5, brief: bool = False) -> str:
+def _fmt_tokens(n: int) -> str:
+    if n >= 1_000_000:
+        return f"{n / 1_000_000:.1f}M"
+    return f"{n / 1000:.1f}k" if n >= 1000 else str(n)
+
+
+def _claude_recent_tokens(project_root: Path, claude_home: Path, window: float = 86400.0) -> int:
+    """Lifetime tokens (with subagents) of this project's Claude sessions touched within `window` seconds."""
+    import time
+
+    from .telemetry import _find_claude_project_dir, _parse_claude_tokens  # ponytail: heavy module, load lazily
+
+    proj_dir = _find_claude_project_dir(project_root.resolve(), claude_home)
+    if proj_dir is None or not proj_dir.is_dir():
+        return 0
+    now, counted, total = time.time(), set(), 0
+    for jpath in sorted(proj_dir.glob("*.jsonl"), key=lambda p: p.stat().st_mtime):
+        if now - jpath.stat().st_mtime <= window:
+            sub_root = proj_dir / jpath.stem / "subagents"
+            subs = sorted(sub_root.glob("*.jsonl")) if sub_root.is_dir() else []
+            total += _parse_claude_tokens(jpath, jpath.stem, jpath.stem, subs, counted)[0].total_tokens
+    return total
+
+
+def resources_line(project_root: Path, tool: str = "claude-code", claude_home: Optional[Path] = None) -> str:
+    """One line of real resource signals so the agent can plan its scope (PRD 004 · CA-7). Never raises."""
+    import time
+
+    from .rate_limits import WINDOWS, fmt_eta, load_rate_limits
+
+    parts = [f"hora {dt.datetime.now().astimezone().strftime('%Y-%m-%d %H:%M %z')}"]
+    if tool != "claude-code":
+        return parts[0]  # Antigravity quota is not exposed locally
+    home = claude_home if claude_home is not None else Path.home() / ".claude"
+    try:
+        limits = load_rate_limits(home)
+        now = time.time()
+        for key, label, _span in WINDOWS:
+            if key in limits:
+                pct, reset = limits[key]
+                parts.append(f"Claude {label} {pct:.0f}% (reset en {fmt_eta(reset - now)})")
+    except Exception:  # resource hints are optional; never break the session refresh
+        pass
+    try:
+        tokens = _claude_recent_tokens(project_root, home)
+        if tokens:
+            parts.append(f"tokens sesiones activas 24h {_fmt_tokens(tokens)}")
+    except Exception:
+        pass
+    return " · ".join(parts)
+
+
+def run_memory_refresh(
+    project_root: Path, gotchas_limit: int = 5, brief: bool = False, tool: str = "claude-code"
+) -> str:
     """Ejecuta el refresco de inicio de sesión y devuelve el resumen en Markdown."""
     configure_utf8_output()
     now_str = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
@@ -194,7 +248,7 @@ def run_memory_refresh(project_root: Path, gotchas_limit: int = 5, brief: bool =
         gotchas = list_recent_gotchas(project_root, min(gotchas_limit, 3))
         lessons = list_recent_lessons(project_root, limit=2, max_evidence_chars=90)
         missing = missing_dependencies(project_root)
-        lines = [f"# DASS-AOS · Brief ({now_str})"]
+        lines = [f"# DASS-AOS · Brief ({now_str})", f"- **Recursos**: {resources_line(project_root, tool)}"]
         if plan_info:
             lines.append(f"- **Plan**: {plan_info[0]} → **Siguiente**: {plan_info[1]}")
         else:
@@ -221,6 +275,7 @@ def run_memory_refresh(project_root: Path, gotchas_limit: int = 5, brief: bool =
     lines = [
         "# DASS-AOS · Refresco de Memoria al Inicio de Sesión",
         f"_Marca de tiempo: {now_str}_",
+        f"**Recursos**: {resources_line(project_root, tool)}",
         "",
         "## 1. Trampas y Gotchas Prioritarias (abiertas, por gravedad)",
     ]

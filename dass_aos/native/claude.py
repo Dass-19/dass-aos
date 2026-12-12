@@ -102,6 +102,8 @@ class ClaudeAdapter(NativeAdapter):
     def agents(self, roles: List[Role]) -> Dict[str, str]:
         out = {}
         for role in roles:
+            if not role.delegable:
+                continue
             kinds = {t.split(":", 1)[0] for t in role.tools_allowed}
             blocked = [tool for kind, tools in GRANTS.items() if kind not in kinds for tool in tools]
             notes = []

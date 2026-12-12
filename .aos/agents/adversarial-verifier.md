@@ -4,6 +4,7 @@ type: agent-role
 status: evergreen
 role: "Adversarial Verifier (refutador de hallazgos)"
 description: "Recibe un hallazgo de revisión e intenta refutarlo contra el código real, quien lo llama, las pruebas y la documentación de las dependencias. Devuelve si es real y la corrección ajustada. Uno por hallazgo."
+delegable: true
 tools_allowed: ["read", "search", "shell", "mcp:codebase-memory", "mcp:context7"]
 constraints:
   - "No modificar archivos del proyecto ni datos: shell solo para comprobaciones de lectura"

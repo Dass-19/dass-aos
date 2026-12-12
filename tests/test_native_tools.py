@@ -54,9 +54,18 @@ class TestClaudeAdapter(ToolTestCase):
         self.assertIn("`git`", body)  # shell:git kept as convention
         self.assertEqual(body.count("DASS-AOS-GENERATED"), 1)
 
-    def test_app_builder_has_no_restriction(self):
+    def test_only_delegable_roles_become_subagents(self):
         ClaudeAdapter(self.root).run(yes=True)
-        self.assertNotIn("disallowedTools", self.front(".claude/agents/app-builder.md"))
+        names = {p.stem for p in (self.root / ".claude" / "agents").glob("*.md")}
+        self.assertEqual(names, {"reviewer", "adversarial-verifier", "security-auditor"})
+        self.assertTrue((self.root / AOS_DIR_NAME / "agents" / "app-builder.md").exists())  # still on-demand doc
+
+    def test_role_losing_delegable_is_pruned_on_regenerate(self):
+        ClaudeAdapter(self.root).run(yes=True)
+        role = self.root / AOS_DIR_NAME / "agents" / "reviewer.md"
+        role.write_text(role.read_text(encoding="utf-8").replace("delegable: true", "delegable: false"), encoding="utf-8")
+        ClaudeAdapter(self.root).run(yes=True)
+        self.assertFalse((self.root / ".claude" / "agents" / "reviewer.md").exists())
 
     def test_skills_only_applicable_and_without_adapt_native(self):
         ClaudeAdapter(self.root).run(yes=True)
