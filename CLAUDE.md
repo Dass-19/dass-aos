@@ -1,7 +1,7 @@
 # CLAUDE.md — Instrucciones del Proyecto
 
 <!-- DASS-AOS-MANAGED-START -->
-# DASS-AOS (v0.8.0) · Estado en `.aos/`
+# DASS-AOS (v0.9.0) · Estado en `.aos/`
 
 ## Ciclo de Vida Obligatorio
 1. **Session-Start**: Ejecuta `aos refresh` (o `python -m dass_aos refresh`) para gotchas, specs y memoria.
