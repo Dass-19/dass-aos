@@ -343,11 +343,28 @@ _CLAUDE_TASKS_CACHE: Dict[str, Tuple[Tuple[Any, ...], List[AgentTaskInfo]]] = {}
 _IDLE_TASK_CACHE_AGE_SECONDS = 120.0
 
 
+_LONG_PATH_CACHE: Dict[str, str] = {}
+
+
+def _expand_short_path(path: str) -> str:
+    """Windows 8.3 names (`HP12D5~1`) → long form, so they match `Path.resolve()` roots."""
+    if os.name != "nt" or "~" not in path:
+        return path
+    cached = _LONG_PATH_CACHE.get(path)
+    if cached is None:
+        try:
+            cached = os.path.realpath(path)
+        except (OSError, ValueError):
+            cached = path
+        _LONG_PATH_CACHE[path] = cached
+    return cached
+
+
 def _normalize_path_str(value: str) -> str:
     raw = str(value or "").strip()
     if not raw:
         return ""
-    norm = os.path.normpath(raw)
+    norm = os.path.normpath(_expand_short_path(raw))
     if not os.path.isabs(norm):
         try:
             norm = os.path.abspath(norm)
@@ -945,7 +962,7 @@ def _relativize_project_path(raw_path: str, project_root: Path) -> str:
     text = str(raw_path or "").strip()
     if not text:
         return ""
-    norm_text = os.path.normpath(text)
+    norm_text = os.path.normpath(_expand_short_path(text))
     norm_case = os.path.normcase(norm_text)
     raw_root, res_root = _project_root_prefixes(project_root)
     for root_pref in (res_root, raw_root):
