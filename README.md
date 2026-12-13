@@ -31,7 +31,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/assets/tui-resumen.svg" alt="aos tui: pestaña Resumen con plan activo, agentes, Git y salud del harness">
+  <img src="docs/assets/tui/resumen.svg" alt="aos tui: pestaña Resumen con plan activo, agentes, Git y salud del harness">
 </p>
 
 **DASS-AOS** es un CLI *stack-agnostic* que se instala en cualquier repositorio y les da a **Claude Code**, **Antigravity**, **Codex**, **Cursor**, **Windsurf**, **Gemini CLI** y **OpenCode** lo que no traen de serie:
@@ -114,24 +114,24 @@ Para actualizar un proyecto existente: `pip install -U …` y después `aos upda
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/assets/tui-agentes.svg" alt="Agentes: sesiones, timeline de tools y tasks"></td>
-    <td width="50%"><img src="docs/assets/tui-grafo.svg" alt="Grafo de subagentes y mensajes inter-agente"></td>
+    <td width="50%"><img src="docs/assets/tui/agentes.svg" alt="Agentes: sesiones, timeline de tools y tasks"></td>
+    <td width="50%"><img src="docs/assets/tui/grafo.svg" alt="Grafo de subagentes y mensajes inter-agente"></td>
   </tr>
   <tr>
     <td align="center"><sub><b>Agentes</b> · sesiones, timeline de tools, tasks y límites 5h/7d</sub></td>
     <td align="center"><sub><b>Grafo</b> · subagentes, workflows y mensajes inter-agente</sub></td>
   </tr>
   <tr>
-    <td><img src="docs/assets/tui-docs.svg" alt="Docs y memoria: plan, PRD, TRD, gotchas y LEDGER"></td>
-    <td><img src="docs/assets/tui-diff.svg" alt="Git y diff estilo Delta"></td>
+    <td><img src="docs/assets/tui/docs.svg" alt="Docs y memoria: plan, PRD, TRD, gotchas y LEDGER"></td>
+    <td><img src="docs/assets/tui/diff.svg" alt="Git y diff estilo Delta"></td>
   </tr>
   <tr>
     <td align="center"><sub><b>Docs &amp; Memoria</b> · planes, PRD/TRD, ADRs, gotchas y <code>LEDGER.md</code></sub></td>
     <td align="center"><sub><b>Git &amp; Diff</b> · estilo Delta, doble gutter y resaltado intra-línea</sub></td>
   </tr>
   <tr>
-    <td><img src="docs/assets/tui-consola.svg" alt="Consola: aos verify en vivo"></td>
-    <td><img src="docs/assets/tui-tokens.svg" alt="Tokens: consumo por categoría, tools, sesiones y peso del harness"></td>
+    <td><img src="docs/assets/tui/consola.svg" alt="Consola: aos verify en vivo"></td>
+    <td><img src="docs/assets/tui/tokens.svg" alt="Tokens: consumo por categoría, tools, sesiones y peso del harness"></td>
   </tr>
   <tr>
     <td align="center"><sub><b>Consola</b> · verify, scan, update y doctor sin bloquear la UI</sub></td>
