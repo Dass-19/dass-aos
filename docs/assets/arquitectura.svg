@@ -1,92 +1,161 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 380" width="880" height="380" role="img" aria-label="Arquitectura: .aos/ como fuente única; el CLI la mantiene, adapt-native la traduce a cada herramienta y aos tui la observa">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 430" width="880" height="430" role="img" aria-label="Arquitectura: .aos/ es la fuente única; adapt-native la traduce a cada herramienta, el CLI la mantiene y aos tui la observa">
   <title>Arquitectura de DASS-AOS</title>
   <defs>
+    <pattern id="dots" width="16" height="16" patternUnits="userSpaceOnUse"><circle cx="1" cy="1" r="1" fill="#1d2a3c"/></pattern>
+    <radialGradient id="core" cx=".5" cy=".45" r=".6"><stop offset="0" stop-color="#b89146" stop-opacity=".22"/><stop offset="1" stop-color="#b89146" stop-opacity="0"/></radialGradient>
+    <linearGradient id="card" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#152031"/><stop offset="1" stop-color="#0e1622"/></linearGradient>
+    <linearGradient id="coreCard" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1a2535"/><stop offset="1" stop-color="#101824"/></linearGradient>
+    <linearGradient id="cliG" x1="0" x2="1"><stop offset="0" stop-color="#d9b15f"/><stop offset=".33" stop-color="#7aa2d6"/><stop offset=".66" stop-color="#a3b0a6"/><stop offset="1" stop-color="#c77b7b"/></linearGradient>
+    <filter id="sh" x="-10%" y="-10%" width="120%" height="130%"><feDropShadow dx="0" dy="6" stdDeviation="7" flood-color="#000" flood-opacity=".45"/></filter>
+    <filter id="blur" x="-100%" y="-100%" width="300%" height="300%"><feGaussianBlur stdDeviation="3"/></filter>
     <style>
-      .box { fill: #111a27; stroke: #243044; }
-      .lab { font: 700 11px "Cascadia Code", "Fira Code", Consolas, monospace; letter-spacing: 1px; }
-      .h { font: 700 15px "Segoe UI", "Helvetica Neue", Arial, sans-serif; fill: #e9eef5; }
-      .d { font: 400 12px "Segoe UI", "Helvetica Neue", Arial, sans-serif; fill: #9aa8bb; }
-      .m { white-space: pre; font: 400 11.5px "Cascadia Code", "Fira Code", Consolas, monospace; fill: #9aa8bb; }
-      .e { font: 400 10.5px "Cascadia Code", "Fira Code", Consolas, monospace; fill: #6b7a90; }
-      .ln { fill: none; stroke-width: 1.6; }
-      .flow { stroke-dasharray: 6 5; animation: dash 1.8s linear infinite; }
-      @keyframes dash { to { stroke-dashoffset: -22; } }
-      @media (prefers-reduced-motion: reduce) { .flow { animation: none; } }
+      .c   { fill: url(#card); stroke: #22304a; }
+      .lab { font: 700 10px ui-monospace, "Cascadia Code", Consolas, Menlo, monospace; letter-spacing: 1.8px; }
+      .h   { font: 650 15px "Segoe UI", -apple-system, "Helvetica Neue", Arial, sans-serif; fill: #eef2f8; }
+      .d   { font: 400 12px "Segoe UI", -apple-system, "Helvetica Neue", Arial, sans-serif; fill: #93a2b7; }
+      .m   { font: 500 11.5px ui-monospace, "Cascadia Code", Consolas, Menlo, monospace; fill: #b4c0d0; white-space: pre; }
+      .e   { font: 500 10.5px ui-monospace, "Cascadia Code", Consolas, Menlo, monospace; fill: #6f7f96; }
+      .chip{ font: 500 11px ui-monospace, "Cascadia Code", Consolas, Menlo, monospace; fill: #c9d3e0; text-anchor: middle; }
+      .ln  { fill: none; stroke-width: 1.4; }
+      .ic  { fill: none; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+      .breath { animation: b 4s ease-in-out infinite; }
+      @keyframes b { 0%,100% { opacity: .55 } 50% { opacity: 1 } }
+      @media (prefers-reduced-motion: reduce) { .breath { animation: none } .p { display: none } }
     </style>
-    <marker id="g" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#b89146"/></marker>
-    <marker id="b" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#537195"/></marker>
-    <marker id="r" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#844747"/></marker>
   </defs>
-  <rect width="880" height="380" rx="14" fill="#0b121c"/>
 
-  <!-- Herramientas (izquierda) -->
+  <rect width="880" height="430" rx="16" fill="#0a1019"/>
+  <rect width="880" height="430" rx="16" fill="url(#dots)"/>
+  <ellipse class="breath" cx="440" cy="160" rx="230" ry="150" fill="url(#core)"/>
+
+  <!-- cabeceras -->
   <text class="lab" x="24" y="34" fill="#7aa2d6">HERRAMIENTAS DE IA</text>
-  <g transform="translate(24,46)">
-    <rect class="box" width="206" height="62" rx="9"/><rect width="4" height="62" rx="2" fill="#537195"/>
-    <text class="h" x="16" y="26">Claude Code</text><text class="m" x="16" y="46">CLAUDE.md · .claude/</text>
-  </g>
-  <g transform="translate(24,120)">
-    <rect class="box" width="206" height="62" rx="9"/><rect width="4" height="62" rx="2" fill="#537195"/>
-    <text class="h" x="16" y="26">Antigravity</text><text class="m" x="16" y="46">GEMINI.md · .agents/</text>
-  </g>
-  <g transform="translate(24,194)">
-    <rect class="box" width="206" height="62" rx="9"/><rect width="4" height="62" rx="2" fill="#537195"/>
-    <text class="h" x="16" y="26">Codex · Cursor · …</text><text class="m" x="16" y="46">AGENTS.md · .*rules</text>
+  <text class="lab" x="440" y="34" fill="#d9b15f" text-anchor="middle">FUENTE ÚNICA · TU REPOSITORIO</text>
+  <text class="lab" x="856" y="34" fill="#c77b7b" text-anchor="end">OBSERVABILIDAD</text>
+
+  <!-- herramientas -->
+  <g filter="url(#sh)">
+    <g transform="translate(24,50)">
+      <rect class="c" width="200" height="64" rx="11"/>
+      <circle cx="28" cy="32" r="14" fill="#7aa2d6" fill-opacity=".1" stroke="#7aa2d6" stroke-opacity=".45"/>
+      <path class="ic" stroke="#7aa2d6" d="M24 27l-4 5 4 5M32 27l4 5-4 5"/>
+      <text class="h" x="52" y="28">Claude Code</text><text class="e" x="52" y="46">CLAUDE.md · .claude/</text>
+    </g>
+    <g transform="translate(24,128)">
+      <rect class="c" width="200" height="64" rx="11"/>
+      <circle cx="28" cy="32" r="14" fill="#7aa2d6" fill-opacity=".1" stroke="#7aa2d6" stroke-opacity=".45"/>
+      <path class="ic" stroke="#7aa2d6" d="M21 38l7-13 7 13M24 33h8"/>
+      <text class="h" x="52" y="28">Antigravity</text><text class="e" x="52" y="46">GEMINI.md · .agents/</text>
+    </g>
+    <g transform="translate(24,206)">
+      <rect class="c" width="200" height="64" rx="11"/>
+      <circle cx="28" cy="32" r="14" fill="#7aa2d6" fill-opacity=".1" stroke="#7aa2d6" stroke-opacity=".45"/>
+      <path class="ic" stroke="#7aa2d6" d="M22 26h12M22 32h12M22 38h8"/>
+      <text class="h" x="52" y="28">Codex · Cursor · …</text><text class="e" x="52" y="46">AGENTS.md · .*rules</text>
+    </g>
   </g>
 
-  <!-- Núcleo .aos/ (centro) -->
-  <text class="lab" x="312" y="34" fill="#d9b15f">FUENTE ÚNICA · TU REPO</text>
-  <g transform="translate(312,46)">
-    <rect width="256" height="210" rx="12" fill="#141f2f" stroke="#b89146" stroke-width="1.4"/>
-    <text class="h" x="18" y="30">.aos/</text>
-    <text class="e" x="66" y="30">texto plano · versionado</text>
-    <line x1="18" y1="42" x2="238" y2="42" stroke="#243044"/>
-    <text class="m" x="18" y="64">contracts/    specs/</text>
-    <text class="m" x="18" y="84">plans/        decisions/</text>
-    <text class="m" x="18" y="104">knowledge/    gotchas · LEDGER</text>
-    <text class="m" x="18" y="124">agents/       skills/</text>
-    <text class="m" x="18" y="144">hooks/        config.json</text>
-    <line x1="18" y1="160" x2="238" y2="160" stroke="#243044"/>
-    <text class="d" x="18" y="182">+ código y Git</text>
-    <text class="e" x="18" y="198">pre-commit: lint · pre-push: verify</text>
+  <!-- núcleo .aos/ -->
+  <g transform="translate(316,50)" filter="url(#sh)">
+    <rect width="248" height="220" rx="14" fill="url(#coreCard)" stroke="#b89146" stroke-opacity=".8" stroke-width="1.3"/>
+    <rect x="1" y="1" width="246" height="38" rx="13" fill="#b89146" fill-opacity=".08"/>
+    <path class="ic" stroke="#d9b15f" d="M18 14h7l2 3h11v11H18z"/>
+    <text class="h" x="48" y="26">.aos/</text>
+    <text class="e" x="94" y="26">texto plano · versionado</text>
+    <g class="m">
+      <rect x="18" y="52" width="5" height="5" rx="1" fill="#7aa2d6"/><text x="30" y="58">contracts/</text>
+      <rect x="130" y="52" width="5" height="5" rx="1" fill="#7aa2d6"/><text x="142" y="58">specs/</text>
+      <rect x="18" y="72" width="5" height="5" rx="1" fill="#a3b0a6"/><text x="30" y="78">plans/</text>
+      <rect x="130" y="72" width="5" height="5" rx="1" fill="#a3b0a6"/><text x="142" y="78">decisions/</text>
+      <rect x="18" y="92" width="5" height="5" rx="1" fill="#d9b15f"/><text x="30" y="98">gotchas/</text>
+      <rect x="130" y="92" width="5" height="5" rx="1" fill="#d9b15f"/><text x="142" y="98">LEDGER.md</text>
+      <rect x="18" y="112" width="5" height="5" rx="1" fill="#c77b7b"/><text x="30" y="118">agents/</text>
+      <rect x="130" y="112" width="5" height="5" rx="1" fill="#c77b7b"/><text x="142" y="118">skills/</text>
+      <rect x="18" y="132" width="5" height="5" rx="1" fill="#6f7f96"/><text x="30" y="138">hooks/</text>
+      <rect x="130" y="132" width="5" height="5" rx="1" fill="#6f7f96"/><text x="142" y="138">config.json</text>
+    </g>
+    <line x1="18" y1="156" x2="230" y2="156" stroke="#22304a"/>
+    <text class="d" x="18" y="178">+ código y Git</text>
+    <rect x="18" y="188" width="100" height="18" rx="4" fill="#a3b0a6" fill-opacity=".1" stroke="#a3b0a6" stroke-opacity=".35"/>
+    <text class="e" x="25" y="201" fill="#c5cfc7">commit · lint</text>
+    <rect x="126" y="188" width="104" height="18" rx="4" fill="#c77b7b" fill-opacity=".1" stroke="#c77b7b" stroke-opacity=".35"/>
+    <text class="e" x="133" y="201" fill="#e0a8a8">push · verify</text>
   </g>
 
-  <!-- TUI (derecha) -->
-  <text class="lab" x="650" y="34" fill="#c77b7b">OBSERVABILIDAD</text>
-  <g transform="translate(650,46)">
-    <rect class="box" width="206" height="210" rx="9"/><rect width="4" height="210" rx="2" fill="#844747"/>
-    <text class="h" x="16" y="30">aos tui</text>
-    <text class="d" x="16" y="56">PTY / ConPTY en vivo</text>
-    <text class="d" x="16" y="78">grafo de subagentes</text>
-    <text class="d" x="16" y="100">alertas PENDING · voz</text>
-    <text class="d" x="16" y="122">diff estilo Delta</text>
-    <text class="d" x="16" y="144">tokens · costo USD</text>
-    <text class="d" x="16" y="166">límites 5h / 7d</text>
-    <text class="e" x="16" y="194">lectura local · solo lectura</text>
+  <!-- TUI -->
+  <g transform="translate(656,50)" filter="url(#sh)">
+    <rect class="c" width="200" height="220" rx="11"/>
+    <rect x="1" y="1" width="198" height="38" rx="10" fill="#c77b7b" fill-opacity=".08"/>
+    <path class="ic" stroke="#c77b7b" d="M16 12h20v15H16zM20 18l3 2.5-3 2.5M26 24h5"/>
+    <text class="h" x="46" y="26">aos tui</text>
+    <g class="d">
+      <circle cx="20" cy="58" r="2.2" fill="#c77b7b"/><text x="30" y="62">PTY / ConPTY en vivo</text>
+      <circle cx="20" cy="80" r="2.2" fill="#c77b7b"/><text x="30" y="84">grafo de subagentes</text>
+      <circle cx="20" cy="102" r="2.2" fill="#c77b7b"/><text x="30" y="106">alertas PENDING · voz</text>
+      <circle cx="20" cy="124" r="2.2" fill="#c77b7b"/><text x="30" y="128">diff estilo Delta</text>
+      <circle cx="20" cy="146" r="2.2" fill="#c77b7b"/><text x="30" y="150">tokens · costo USD</text>
+      <circle cx="20" cy="168" r="2.2" fill="#c77b7b"/><text x="30" y="172">límites 5h / 7d</text>
+    </g>
+    <text class="e" x="16" y="204">local · solo lectura</text>
   </g>
 
-  <!-- CLI (abajo) -->
-  <g transform="translate(24,296)">
-    <rect width="832" height="62" rx="10" fill="#111a27" stroke="#5b635d"/>
-    <text class="lab" x="18" y="24" fill="#a3b0a6">aos CLI · NÚCLEO STDLIB</text>
-    <text class="m" x="18" y="46">init · refresh · context · spec · plan · risk · verify · scan · doctor · status · sync · update · adapt-native · tui</text>
+  <!-- CLI -->
+  <g transform="translate(24,330)" filter="url(#sh)">
+    <rect width="832" height="78" rx="12" fill="url(#card)" stroke="#22304a"/>
+    <rect x="1" y="1" width="830" height="2" fill="url(#cliG)" opacity=".85"/>
+    <text class="lab" x="20" y="26" fill="#a3b0a6">aos CLI</text>
+    <text class="e" x="86" y="26">núcleo stdlib · Python ≥ 3.8 · Windows / Linux / macOS</text>
+    <g>
+      <rect x="20" y="40" width="46" height="22" rx="6" fill="#d9b15f" fill-opacity=".1" stroke="#d9b15f" stroke-opacity=".35"/><text class="chip" x="43" y="55">init</text>
+      <rect x="72" y="40" width="64" height="22" rx="6" fill="#d9b15f" fill-opacity=".1" stroke="#d9b15f" stroke-opacity=".35"/><text class="chip" x="104" y="55">refresh</text>
+      <rect x="142" y="40" width="64" height="22" rx="6" fill="#d9b15f" fill-opacity=".1" stroke="#d9b15f" stroke-opacity=".35"/><text class="chip" x="174" y="55">context</text>
+      <rect x="212" y="40" width="46" height="22" rx="6" fill="#7aa2d6" fill-opacity=".1" stroke="#7aa2d6" stroke-opacity=".35"/><text class="chip" x="235" y="55">spec</text>
+      <rect x="264" y="40" width="46" height="22" rx="6" fill="#7aa2d6" fill-opacity=".1" stroke="#7aa2d6" stroke-opacity=".35"/><text class="chip" x="287" y="55">plan</text>
+      <rect x="316" y="40" width="46" height="22" rx="6" fill="#a3b0a6" fill-opacity=".1" stroke="#a3b0a6" stroke-opacity=".35"/><text class="chip" x="339" y="55">risk</text>
+      <rect x="368" y="40" width="58" height="22" rx="6" fill="#c77b7b" fill-opacity=".1" stroke="#c77b7b" stroke-opacity=".35"/><text class="chip" x="397" y="55">verify</text>
+      <rect x="432" y="40" width="46" height="22" rx="6" fill="#c77b7b" fill-opacity=".1" stroke="#c77b7b" stroke-opacity=".35"/><text class="chip" x="455" y="55">scan</text>
+      <rect x="484" y="40" width="58" height="22" rx="6" fill="#c77b7b" fill-opacity=".1" stroke="#c77b7b" stroke-opacity=".35"/><text class="chip" x="513" y="55">doctor</text>
+      <rect x="548" y="40" width="46" height="22" rx="6" fill="#6f7f96" fill-opacity=".1" stroke="#6f7f96" stroke-opacity=".4"/><text class="chip" x="571" y="55">sync</text>
+      <rect x="600" y="40" width="58" height="22" rx="6" fill="#6f7f96" fill-opacity=".1" stroke="#6f7f96" stroke-opacity=".4"/><text class="chip" x="629" y="55">update</text>
+      <rect x="664" y="40" width="100" height="22" rx="6" fill="#6f7f96" fill-opacity=".1" stroke="#6f7f96" stroke-opacity=".4"/><text class="chip" x="714" y="55">adapt-native</text>
+      <rect x="770" y="40" width="42" height="22" rx="6" fill="#c77b7b" fill-opacity=".1" stroke="#c77b7b" stroke-opacity=".35"/><text class="chip" x="791" y="55">tui</text>
+    </g>
   </g>
 
-  <!-- flechas -->
-  <!-- adapt-native: .aos → herramientas -->
-  <path class="ln flow" d="M312 120 C 280 120, 270 77, 236 77" stroke="#b89146" marker-end="url(#g)"/>
-  <path class="ln flow" d="M312 151 L 236 151" stroke="#b89146" marker-end="url(#g)"/>
-  <path class="ln flow" d="M312 182 C 280 182, 270 225, 236 225" stroke="#b89146" marker-end="url(#g)"/>
-  <text class="e" x="238" y="170" fill="#d9b15f">adapt-native</text>
-  <!-- herramientas invocan CLI -->
-  <path class="ln" d="M127 256 V 290" stroke="#537195" marker-end="url(#b)"/>
-  <text class="e" x="134" y="279">invocan</text>
-  <!-- CLI mantiene .aos -->
-  <path class="ln" d="M440 296 V 262" stroke="#5b635d" marker-end="url(#g)"/>
-  <text class="e" x="448" y="283">mantiene</text>
-  <!-- TUI observa .aos y sesiones -->
-  <path class="ln flow" d="M568 151 L 644 151" stroke="#844747" marker-end="url(#r)"/>
-  <text class="e" x="578" y="142">observa</text>
-  <path class="ln" d="M753 296 V 262" stroke="#844747" marker-end="url(#r)"/>
-  <text class="e" x="760" y="283">consola</text>
+  <!-- conexiones -->
+  <path id="a1" class="ln" d="M316 120 C 272 120, 268 82, 228 82" stroke="#b89146" stroke-opacity=".6"/>
+  <path id="a2" class="ln" d="M316 160 L 228 160" stroke="#b89146" stroke-opacity=".6"/>
+  <path id="a3" class="ln" d="M316 200 C 272 200, 268 238, 228 238" stroke="#b89146" stroke-opacity=".6"/>
+  <path id="o1" class="ln" d="M564 160 L 652 160" stroke="#c77b7b" stroke-opacity=".6"/>
+  <path id="c1" class="ln" d="M124 326 L 124 274" stroke="#7aa2d6" stroke-opacity=".6"/>
+  <path id="c2" class="ln" d="M440 326 L 440 274" stroke="#a3b0a6" stroke-opacity=".6"/>
+  <path id="c3" class="ln" d="M756 326 L 756 274" stroke="#c77b7b" stroke-opacity=".6"/>
+  <g fill="#0a1019">
+    <rect x="236" y="166" width="80" height="16" rx="8"/><rect x="574" y="166" width="70" height="16" rx="8"/>
+    <rect x="132" y="292" width="62" height="16" rx="8"/><rect x="448" y="292" width="68" height="16" rx="8"/><rect x="764" y="292" width="62" height="16" rx="8"/>
+  </g>
+  <text class="e" x="276" y="178" fill="#d9b15f" text-anchor="middle">adapt-native</text>
+  <text class="e" x="609" y="178" fill="#e0a8a8" text-anchor="middle">observa</text>
+  <text class="e" x="163" y="304" fill="#a9c3e6" text-anchor="middle">invocan</text>
+  <text class="e" x="482" y="304" fill="#c5cfc7" text-anchor="middle">mantiene</text>
+  <text class="e" x="795" y="304" fill="#e0a8a8" text-anchor="middle">consola</text>
+
+  <!-- partículas -->
+  <g class="p">
+    <g fill="#f3d79b">
+      <circle r="5" opacity=".5" filter="url(#blur)"><animateMotion dur="2.6s" repeatCount="indefinite"><mpath href="#a1"/></animateMotion></circle>
+      <circle r="2"><animateMotion dur="2.6s" repeatCount="indefinite"><mpath href="#a1"/></animateMotion></circle>
+      <circle r="5" opacity=".5" filter="url(#blur)"><animateMotion dur="2.6s" begin=".5s" repeatCount="indefinite"><mpath href="#a2"/></animateMotion></circle>
+      <circle r="2"><animateMotion dur="2.6s" begin=".5s" repeatCount="indefinite"><mpath href="#a2"/></animateMotion></circle>
+      <circle r="5" opacity=".5" filter="url(#blur)"><animateMotion dur="2.6s" begin="1s" repeatCount="indefinite"><mpath href="#a3"/></animateMotion></circle>
+      <circle r="2"><animateMotion dur="2.6s" begin="1s" repeatCount="indefinite"><mpath href="#a3"/></animateMotion></circle>
+    </g>
+    <g fill="#eab3b3">
+      <circle r="5" opacity=".5" filter="url(#blur)"><animateMotion dur="2.2s" repeatCount="indefinite"><mpath href="#o1"/></animateMotion></circle>
+      <circle r="2"><animateMotion dur="2.2s" repeatCount="indefinite"><mpath href="#o1"/></animateMotion></circle>
+      <circle r="2"><animateMotion dur="1.8s" begin=".9s" repeatCount="indefinite"><mpath href="#c3"/></animateMotion></circle>
+    </g>
+    <circle r="2" fill="#bcd2f0"><animateMotion dur="1.8s" repeatCount="indefinite"><mpath href="#c1"/></animateMotion></circle>
+    <circle r="2" fill="#dbe3dc"><animateMotion dur="1.8s" begin=".45s" repeatCount="indefinite"><mpath href="#c2"/></animateMotion></circle>
+  </g>
 </svg>

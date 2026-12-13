@@ -1,53 +1,84 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 176" width="880" height="176" role="img" aria-label="Ciclo de una tarea: sesión, contexto, implementación, verificación y cierre">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 226" width="880" height="226" role="img" aria-label="Ciclo de una tarea: sesión, contexto, ejecución, verificación y cierre; lo aprendido vuelve a la memoria">
   <title>Ciclo de una tarea con DASS-AOS</title>
   <defs>
+    <pattern id="dots" width="16" height="16" patternUnits="userSpaceOnUse"><circle cx="1" cy="1" r="1" fill="#1d2a3c"/></pattern>
+    <linearGradient id="track" gradientUnits="userSpaceOnUse" x1="96" y1="0" x2="784" y2="0">
+      <stop offset="0" stop-color="#d9b15f"/><stop offset=".27" stop-color="#7aa2d6"/><stop offset=".5" stop-color="#a3b0a6"/><stop offset=".75" stop-color="#c77b7b"/><stop offset="1" stop-color="#d9b15f"/>
+    </linearGradient>
+    <radialGradient id="node" cx=".35" cy=".3" r=".8"><stop offset="0" stop-color="#1c2a3f"/><stop offset="1" stop-color="#0d1520"/></radialGradient>
+    <filter id="blur" x="-100%" y="-100%" width="300%" height="300%"><feGaussianBlur stdDeviation="5"/></filter>
+    <filter id="soft" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="2.5"/></filter>
     <style>
-      .k { font: 700 11px "Cascadia Code", "Fira Code", Consolas, monospace; letter-spacing: 1px; fill: #0b121c; }
-      .h { font: 700 15px "Segoe UI", "Helvetica Neue", Arial, sans-serif; fill: #e9eef5; }
-      .c { font: 400 11.5px "Cascadia Code", "Fira Code", Consolas, monospace; fill: #9aa8bb; }
-      .lp { fill: none; stroke: #3a4a61; stroke-width: 1.5; stroke-dasharray: 5 5; }
-      .flow { animation: dash 1.6s linear infinite; }
-      @keyframes dash { to { stroke-dashoffset: -20; } }
-      @media (prefers-reduced-motion: reduce) { .flow { animation: none; } }
-      .t { font: 400 11px "Segoe UI", Arial, sans-serif; fill: #6b7a90; }
+      .num { font: 700 15px ui-monospace, "Cascadia Code", Consolas, Menlo, monospace; text-anchor: middle; }
+      .h   { font: 650 14.5px "Segoe UI", -apple-system, "Helvetica Neue", Arial, sans-serif; fill: #eef2f8; text-anchor: middle; }
+      .k   { font: 500 11px ui-monospace, "Cascadia Code", Consolas, Menlo, monospace; text-anchor: middle; }
+      .lab { font: 700 9.5px ui-monospace, "Cascadia Code", Consolas, Menlo, monospace; letter-spacing: 1.8px; text-anchor: middle; }
+      .t   { font: 400 11.5px "Segoe UI", -apple-system, Arial, sans-serif; fill: #6f7f96; text-anchor: middle; }
+      .ret { fill: none; stroke: #3b4d66; stroke-width: 1.5; stroke-dasharray: 4 6; animation: dash 1.4s linear infinite; }
+      @keyframes dash { to { stroke-dashoffset: -20 } }
+      .ring { animation: ring 10s linear infinite; opacity: 0; }
+      .r1 { animation-delay: 0s } .r2 { animation-delay: 1.06s } .r3 { animation-delay: 2.13s } .r4 { animation-delay: 3.19s } .r5 { animation-delay: 4.26s }
+      @keyframes ring { 0% { opacity: 0 } 3% { opacity: .9 } 14% { opacity: 0 } 100% { opacity: 0 } }
+      @media (prefers-reduced-motion: reduce) { .ret, .ring { animation: none } .mover { display: none } }
     </style>
-    <marker id="ar" viewBox="0 0 10 10" refX="6" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#3a4a61"/></marker>
   </defs>
-  <rect width="880" height="176" rx="14" fill="#0b121c"/>
 
-  <!-- chevrons -->
-  <g>
-    <path d="M16 24 H176 L194 62 L176 100 H16 Z" fill="#111a27" stroke="#b89146"/>
-    <rect x="28" y="34" width="74" height="16" rx="3" fill="#d9b15f"/><text class="k" x="34" y="46">1 SESIÓN</text>
-    <text class="h" x="28" y="72">Arranca sabiendo</text>
-    <text class="c" x="28" y="90">aos refresh</text>
-  </g>
-  <g>
-    <path d="M186 24 H346 L364 62 L346 100 H186 L204 62 Z" fill="#111a27" stroke="#537195"/>
-    <rect x="212" y="34" width="92" height="16" rx="3" fill="#7aa2d6"/><text class="k" x="218" y="46">2 CONTEXTO</text>
-    <text class="h" x="212" y="72">Specs y contratos</text>
-    <text class="c" x="212" y="90">aos context · spec</text>
-  </g>
-  <g>
-    <path d="M356 24 H516 L534 62 L516 100 H356 L374 62 Z" fill="#111a27" stroke="#5b635d"/>
-    <rect x="382" y="34" width="100" height="16" rx="3" fill="#a3b0a6"/><text class="k" x="388" y="46">3 EJECUCIÓN</text>
-    <text class="h" x="382" y="72">Fases con Gate</text>
-    <text class="c" x="382" y="90">aos plan · aos tui</text>
-  </g>
-  <g>
-    <path d="M526 24 H686 L704 62 L686 100 H526 L544 62 Z" fill="#111a27" stroke="#844747"/>
-    <rect x="552" y="34" width="122" height="16" rx="3" fill="#c77b7b"/><text class="k" x="558" y="46">4 VERIFICACIÓN</text>
-    <text class="h" x="552" y="72">Evidencia real</text>
-    <text class="c" x="552" y="90">risk · verify · scan</text>
-  </g>
-  <g>
-    <path d="M696 24 H864 V100 H696 L714 62 Z" fill="#111a27" stroke="#b89146"/>
-    <rect x="722" y="34" width="74" height="16" rx="3" fill="#d9b15f"/><text class="k" x="728" y="46">5 CIERRE</text>
-    <text class="h" x="722" y="72">Plan [x] + lección</text>
-    <text class="c" x="722" y="90">LEDGER · aos sync</text>
+  <rect width="880" height="226" rx="16" fill="#0a1019"/>
+  <rect width="880" height="226" rx="16" fill="url(#dots)"/>
+
+  <!-- pista -->
+  <path id="loop" d="M96 64 H784 C 846 64 846 176 784 176 H96 C 34 176 34 64 96 64 Z" fill="none"/>
+  <path d="M96 64 H784" stroke="url(#track)" stroke-width="6" stroke-linecap="round" opacity=".18" filter="url(#soft)"/>
+  <path d="M96 64 H784" stroke="url(#track)" stroke-width="2" stroke-linecap="round"/>
+  <path class="ret" d="M784 64 C 846 64 846 176 784 176 H96 C 34 176 34 64 96 64"/>
+  <rect x="330" y="166" width="220" height="20" rx="10" fill="#0a1019"/>
+  <text class="lab" x="440" y="180" fill="#6f7f96">MEMORIA → PRÓXIMA SESIÓN</text>
+
+  <!-- partícula -->
+  <g class="mover">
+    <circle r="9" fill="#d9b15f" opacity=".55" filter="url(#blur)"><animateMotion dur="10s" repeatCount="indefinite" rotate="auto"><mpath href="#loop"/></animateMotion></circle>
+    <circle r="3" fill="#fff4dc"><animateMotion dur="10s" repeatCount="indefinite"><mpath href="#loop"/></animateMotion></circle>
   </g>
 
-  <!-- bucle de memoria -->
-  <path class="lp flow" d="M790 108 V140 Q790 150 780 150 H100 Q90 150 90 140 V112" marker-end="url(#ar)"/>
-  <text class="t" x="440" y="166" text-anchor="middle">lo aprendido vuelve a la memoria: la próxima sesión ya lo sabe</text>
+  <!-- nodos -->
+  <g>
+    <circle class="ring r1" cx="96" cy="64" r="27" fill="none" stroke="#d9b15f" stroke-width="2"/>
+    <circle cx="96" cy="64" r="20" fill="url(#node)" stroke="#d9b15f" stroke-width="1.5"/>
+    <text class="num" x="96" y="69" fill="#d9b15f">1</text>
+    <text class="lab" x="96" y="26" fill="#d9b15f">SESIÓN</text>
+    <text class="h" x="96" y="110">Arranca sabiendo</text>
+    <text class="k" x="96" y="128" fill="#e6c98c">aos refresh</text>
+  </g>
+  <g>
+    <circle class="ring r2" cx="268" cy="64" r="27" fill="none" stroke="#7aa2d6" stroke-width="2"/>
+    <circle cx="268" cy="64" r="20" fill="url(#node)" stroke="#7aa2d6" stroke-width="1.5"/>
+    <text class="num" x="268" y="69" fill="#7aa2d6">2</text>
+    <text class="lab" x="268" y="26" fill="#7aa2d6">CONTEXTO</text>
+    <text class="h" x="268" y="110">Specs y contratos</text>
+    <text class="k" x="268" y="128" fill="#a9c3e6">aos context · spec</text>
+  </g>
+  <g>
+    <circle class="ring r3" cx="440" cy="64" r="27" fill="none" stroke="#a3b0a6" stroke-width="2"/>
+    <circle cx="440" cy="64" r="20" fill="url(#node)" stroke="#a3b0a6" stroke-width="1.5"/>
+    <text class="num" x="440" y="69" fill="#a3b0a6">3</text>
+    <text class="lab" x="440" y="26" fill="#a3b0a6">EJECUCIÓN</text>
+    <text class="h" x="440" y="110">Fases con gate</text>
+    <text class="k" x="440" y="128" fill="#c5cfc7">aos plan · aos tui</text>
+  </g>
+  <g>
+    <circle class="ring r4" cx="612" cy="64" r="27" fill="none" stroke="#c77b7b" stroke-width="2"/>
+    <circle cx="612" cy="64" r="20" fill="url(#node)" stroke="#c77b7b" stroke-width="1.5"/>
+    <text class="num" x="612" y="69" fill="#c77b7b">4</text>
+    <text class="lab" x="612" y="26" fill="#c77b7b">VERIFICACIÓN</text>
+    <text class="h" x="612" y="110">Evidencia real</text>
+    <text class="k" x="612" y="128" fill="#e0a8a8">risk · verify · scan</text>
+  </g>
+  <g>
+    <circle class="ring r5" cx="784" cy="64" r="27" fill="none" stroke="#d9b15f" stroke-width="2"/>
+    <circle cx="784" cy="64" r="20" fill="url(#node)" stroke="#d9b15f" stroke-width="1.5"/>
+    <text class="num" x="784" y="69" fill="#d9b15f">5</text>
+    <text class="lab" x="784" y="26" fill="#d9b15f">CIERRE</text>
+    <text class="h" x="784" y="110">Plan [x] + lección</text>
+    <text class="k" x="784" y="128" fill="#e6c98c">LEDGER · aos sync</text>
+  </g>
 </svg>

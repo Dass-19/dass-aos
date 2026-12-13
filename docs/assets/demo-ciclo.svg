@@ -1,89 +1,55 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 470" width="880" height="470" role="img" aria-label="Demo: ciclo de una tarea con DASS-AOS (refresh, context, risk, verify)">
-  <title>Ciclo de una tarea con DASS-AOS</title>
-  <defs>
-    <style>
-      .bg { fill: #0f1722; }
-      .bar { fill: #1a2433; }
-      .t { font-family: "Fira Code", "Cascadia Code", Consolas, monospace; font-size: 14px; fill: #cbd5e1; white-space: pre; }
-      .ttl { font-family: "Segoe UI", Arial, sans-serif; font-size: 13px; fill: #94a3b8; }
-      .p { fill: #d9b15f; font-weight: bold; }
-      .c { fill: #e2e8f0; }
-      .d { fill: #94a3b8; }
-      .ok { fill: #34d399; font-weight: bold; }
-      .wa { fill: #f59e0b; font-weight: bold; }
-      .bl { fill: #7aa2d6; }
-      .gd { fill: #d9b15f; }
-      .rd { fill: #c77b7b; }
-      /* Ciclo de 16 s: cada línea aparece en su instante y todo se reinicia */
-      .l { opacity: 0; animation: show 16s steps(1, end) infinite; }
-      @keyframes show { 0% { opacity: 0; } 100% { opacity: 0; } }
-      .a1  { animation-name: s1;  } @keyframes s1  { 0%,2%   {opacity:0} 2.01%,96% {opacity:1} 96.01%,100% {opacity:0} }
-      .a2  { animation-name: s2;  } @keyframes s2  { 0%,7%   {opacity:0} 7.01%,96% {opacity:1} 96.01%,100% {opacity:0} }
-      .a3  { animation-name: s3;  } @keyframes s3  { 0%,9%   {opacity:0} 9.01%,96% {opacity:1} 96.01%,100% {opacity:0} }
-      .a4  { animation-name: s4;  } @keyframes s4  { 0%,11%  {opacity:0} 11.01%,96% {opacity:1} 96.01%,100% {opacity:0} }
-      .a5  { animation-name: s5;  } @keyframes s5  { 0%,20%  {opacity:0} 20.01%,96% {opacity:1} 96.01%,100% {opacity:0} }
-      .a6  { animation-name: s6;  } @keyframes s6  { 0%,26%  {opacity:0} 26.01%,96% {opacity:1} 96.01%,100% {opacity:0} }
-      .a7  { animation-name: s7;  } @keyframes s7  { 0%,28%  {opacity:0} 28.01%,96% {opacity:1} 96.01%,100% {opacity:0} }
-      .a8  { animation-name: s8;  } @keyframes s8  { 0%,38%  {opacity:0} 38.01%,96% {opacity:1} 96.01%,100% {opacity:0} }
-      .a9  { animation-name: s9;  } @keyframes s9  { 0%,44%  {opacity:0} 44.01%,96% {opacity:1} 96.01%,100% {opacity:0} }
-      .a10 { animation-name: s10; } @keyframes s10 { 0%,46%  {opacity:0} 46.01%,96% {opacity:1} 96.01%,100% {opacity:0} }
-      .a11 { animation-name: s11; } @keyframes s11 { 0%,48%  {opacity:0} 48.01%,96% {opacity:1} 96.01%,100% {opacity:0} }
-      .a12 { animation-name: s12; } @keyframes s12 { 0%,58%  {opacity:0} 58.01%,96% {opacity:1} 96.01%,100% {opacity:0} }
-      .a13 { animation-name: s13; } @keyframes s13 { 0%,66%  {opacity:0} 66.01%,96% {opacity:1} 96.01%,100% {opacity:0} }
-      .a14 { animation-name: s14; } @keyframes s14 { 0%,68%  {opacity:0} 68.01%,96% {opacity:1} 96.01%,100% {opacity:0} }
-      .a15 { animation-name: s15; } @keyframes s15 { 0%,70%  {opacity:0} 70.01%,96% {opacity:1} 96.01%,100% {opacity:0} }
-      .a16 { animation-name: s16; } @keyframes s16 { 0%,78%  {opacity:0} 78.01%,96% {opacity:1} 96.01%,100% {opacity:0} }
-      /* Escritura de comandos: una máscara que se retira */
-      .ty { animation: ty1 16s linear infinite; transform-box: fill-box; transform-origin: right center; }
-      .ty1 { animation-name: ty1; } @keyframes ty1 { 0%,2% {transform:scaleX(1)} 7% {transform:scaleX(0)} 100% {transform:scaleX(0)} }
-      .ty2 { animation-name: ty2; } @keyframes ty2 { 0%,20% {transform:scaleX(1)} 26% {transform:scaleX(0)} 100% {transform:scaleX(0)} }
-      .ty3 { animation-name: ty3; } @keyframes ty3 { 0%,38% {transform:scaleX(1)} 44% {transform:scaleX(0)} 100% {transform:scaleX(0)} }
-      .ty4 { animation-name: ty4; } @keyframes ty4 { 0%,58% {transform:scaleX(1)} 66% {transform:scaleX(0)} 100% {transform:scaleX(0)} }
-      .cur { animation: blink 1s steps(1, end) infinite; fill: #d9b15f; }
-      @keyframes blink { 50% { opacity: 0; } }
-      @media (prefers-reduced-motion: reduce) {
-        .l { animation: none !important; opacity: 1 !important; }
-        .ty { animation: none !important; transform: scaleX(0) !important; }
-        .cur { animation: none; }
-      }
-    </style>
-  </defs>
-
-  <rect class="bg" x="0" y="0" width="880" height="470" rx="12"/>
-  <rect class="bar" x="0" y="0" width="880" height="34" rx="12"/>
-  <rect class="bar" x="0" y="20" width="880" height="14"/>
-  <circle cx="22" cy="17" r="6" fill="#844747"/>
-  <circle cx="42" cy="17" r="6" fill="#b89146"/>
-  <circle cx="62" cy="17" r="6" fill="#537195"/>
-  <text class="ttl" x="440" y="22" text-anchor="middle">mi-proyecto · una tarea con DASS-AOS</text>
-
-  <!-- 1. refresh -->
-  <g class="l a1"><text class="t" x="24" y="64"><tspan class="p">❯</tspan><tspan class="c"> aos refresh</tspan></text></g>
-  <rect class="bg ty ty1" x="44" y="50" width="620" height="20"/>
-  <g class="l a2"><text class="t" x="24" y="86"><tspan class="gd">◆</tspan><tspan class="d"> Recursos: </tspan><tspan class="c">22:31 · límite 5h 34% · 7d 61%</tspan></text></g>
-  <g class="l a3"><text class="t" x="24" y="106"><tspan class="rd">!</tspan><tspan class="d"> Gotcha (high): </tspan><tspan class="c">UTF-8 en consolas Windows (cp1252)</tspan></text></g>
-  <g class="l a4"><text class="t" x="24" y="126"><tspan class="bl">→</tspan><tspan class="d"> Siguiente tarea: </tspan><tspan class="c">[ ] Fase 2 · endpoint POST /invoices/export</tspan></text></g>
-
-  <!-- 2. context -->
-  <g class="l a5"><text class="t" x="24" y="162"><tspan class="p">❯</tspan><tspan class="c"> aos context "export de facturas"</tspan></text></g>
-  <rect class="bg ty ty2" x="44" y="148" width="620" height="20"/>
-  <g class="l a6"><text class="t" x="24" y="184"><tspan class="d">  spec    </tspan><tspan class="c">001-export-de-facturas.prd.md §CA-2 </tspan><tspan class="d">(0.91)</tspan></text></g>
-  <g class="l a7"><text class="t" x="24" y="204"><tspan class="d">  contrato</tspan><tspan class="c"> contracts/http/invoices.yaml </tspan><tspan class="d">(0.87)</tspan></text></g>
-
-  <!-- 3. risk -->
-  <g class="l a8"><text class="t" x="24" y="240"><tspan class="p">❯</tspan><tspan class="c"> aos risk</tspan></text></g>
-  <rect class="bg ty ty3" x="44" y="226" width="620" height="20"/>
-  <g class="l a9"><text class="t" x="24" y="262"><tspan class="d">  Nivel:    </tspan><tspan class="wa">▲ TIER 4R</tspan><tspan class="d"> (high)</tspan></text></g>
-  <g class="l a10"><text class="t" x="24" y="282"><tspan class="d">  Motivos:  </tspan><tspan class="c">área sensible: .aos/contracts/http/invoices.yaml</tspan></text></g>
-  <g class="l a11"><text class="t" x="24" y="302"><tspan class="d">  Skills:   </tspan><tspan class="bl">adversarial-review · live-verify</tspan></text></g>
-
-  <!-- 4. verify -->
-  <g class="l a12"><text class="t" x="24" y="338"><tspan class="p">❯</tspan><tspan class="c"> aos verify</tspan></text></g>
-  <rect class="bg ty ty4" x="44" y="324" width="620" height="20"/>
-  <g class="l a13"><text class="t" x="24" y="360"><tspan class="ok">  ✓ PASSED</tspan><tspan class="c">  LINT  </tspan><tspan class="d">ruff check .</tspan></text></g>
-  <g class="l a14"><text class="t" x="24" y="380"><tspan class="ok">  ✓ PASSED</tspan><tspan class="c">  TEST  </tspan><tspan class="d">pytest -q</tspan></text></g>
-  <g class="l a15"><text class="t" x="24" y="400"><tspan class="d">  Resultado: </tspan><tspan class="ok">✓ Todas las comprobaciones pasaron</tspan></text></g>
-  <g class="l a16"><text class="t" x="24" y="436"><tspan class="gd">◆</tspan><tspan class="c"> Fase 2 </tspan><tspan class="ok">[x]</tspan><tspan class="d"> · evidencia adjunta · lección añadida a LEDGER.md</tspan></text></g>
-
-  <rect class="cur" x="24" y="446" width="9" height="16"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 520" width="880" height="520" role="img" aria-label="Demo animada: una tarea con DASS-AOS (refresh, context, risk, verify) y sus gates encendiéndose">
+<title>Una tarea con DASS-AOS</title>
+<defs>
+<pattern id="dots" width="16" height="16" patternUnits="userSpaceOnUse"><circle cx="1" cy="1" r="1" fill="#1d2a3c"/></pattern>
+<radialGradient id="halo" cx=".5" cy=".1" r=".8"><stop offset="0" stop-color="#537195" stop-opacity=".22"/><stop offset="1" stop-color="#537195" stop-opacity="0"/></radialGradient>
+<linearGradient id="bar" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1b2637"/><stop offset="1" stop-color="#141d2b"/></linearGradient>
+<linearGradient id="pg" x1="0" x2="1"><stop offset="0" stop-color="#d9b15f"/><stop offset=".4" stop-color="#7aa2d6"/><stop offset=".7" stop-color="#a3b0a6"/><stop offset="1" stop-color="#c77b7b"/></linearGradient>
+<filter id="win" x="-10%" y="-10%" width="120%" height="130%"><feDropShadow dx="0" dy="14" stdDeviation="16" flood-color="#000" flood-opacity=".55"/></filter>
+<filter id="bl" x="-100%" y="-100%" width="300%" height="300%"><feGaussianBlur stdDeviation="3"/></filter>
+<g id="pp"><path d="M34 -13h100l8 9-8 9h-100z" fill="#d9b15f"/><text x="42" y="0" class="ps">facturas-api</text>
+<path d="M134 -13h66l8 9-8 9h-66l8-9z" fill="#537195"/><text x="148" y="0" class="ps2"> main</text>
+<text x="200" y="0" class="t"><tspan class="gd">❯</tspan></text></g>
+<style>
+.t{font:500 13px ui-monospace,"Cascadia Code","SF Mono",Consolas,Menlo,monospace;fill:#cbd5e1;white-space:pre}
+.ps{font:700 11px ui-monospace,"Cascadia Code","SF Mono",Consolas,Menlo,monospace;fill:#1a1306}.ps2{font:700 11px ui-monospace,"Cascadia Code","SF Mono",Consolas,Menlo,monospace;fill:#eaf1fb}
+.cm{fill:#eef2f8;font-weight:600}.dm{fill:#6f7f96}.tx{fill:#d4dce8}.ok{fill:#4ade80;font-weight:700}.wa{fill:#f2b24c;font-weight:700}
+.gd{fill:#d9b15f}.bl{fill:#8fb3e3}.rd{fill:#e08b8b}
+.gt{font:600 12.5px "Segoe UI",-apple-system,"Helvetica Neue",Arial,sans-serif}.gs{font:500 10.5px ui-monospace,"Cascadia Code","SF Mono",Consolas,Menlo,monospace}
+.hd{font:700 10px ui-monospace,"Cascadia Code","SF Mono",Consolas,Menlo,monospace;letter-spacing:1.8px}
+.sb{font:600 10.5px ui-monospace,"Cascadia Code","SF Mono",Consolas,Menlo,monospace}.wt{font:500 11px ui-monospace,"Cascadia Code","SF Mono",Consolas,Menlo,monospace;fill:#8fa0b6}
+.l{opacity:0;animation-duration:16s;animation-iteration-count:infinite;animation-timing-function:steps(1,end)}
+.ty{animation-duration:16s;animation-iteration-count:infinite;animation-timing-function:linear;transform-box:fill-box;transform-origin:right center}
+.cur{animation:blink 1s steps(1,end) infinite}@keyframes blink{50%{opacity:0}}
+.t2{animation-name:t2}@keyframes t2{0%,2%{opacity:0}2.01%,96%{opacity:1}96.01%,100%{opacity:0}}.t7{animation-name:t7}@keyframes t7{0%,7%{opacity:0}7.01%,96%{opacity:1}96.01%,100%{opacity:0}}.t9{animation-name:t9}@keyframes t9{0%,9%{opacity:0}9.01%,96%{opacity:1}96.01%,100%{opacity:0}}.t11{animation-name:t11}@keyframes t11{0%,11%{opacity:0}11.01%,96%{opacity:1}96.01%,100%{opacity:0}}.t20{animation-name:t20}@keyframes t20{0%,20%{opacity:0}20.01%,96%{opacity:1}96.01%,100%{opacity:0}}.t26{animation-name:t26}@keyframes t26{0%,26%{opacity:0}26.01%,96%{opacity:1}96.01%,100%{opacity:0}}.t28{animation-name:t28}@keyframes t28{0%,28%{opacity:0}28.01%,96%{opacity:1}96.01%,100%{opacity:0}}.t38{animation-name:t38}@keyframes t38{0%,38%{opacity:0}38.01%,96%{opacity:1}96.01%,100%{opacity:0}}.t44{animation-name:t44}@keyframes t44{0%,44%{opacity:0}44.01%,96%{opacity:1}96.01%,100%{opacity:0}}.t46{animation-name:t46}@keyframes t46{0%,46%{opacity:0}46.01%,96%{opacity:1}96.01%,100%{opacity:0}}.t48{animation-name:t48}@keyframes t48{0%,48%{opacity:0}48.01%,96%{opacity:1}96.01%,100%{opacity:0}}.t58{animation-name:t58}@keyframes t58{0%,58%{opacity:0}58.01%,96%{opacity:1}96.01%,100%{opacity:0}}.t66{animation-name:t66}@keyframes t66{0%,66%{opacity:0}66.01%,96%{opacity:1}96.01%,100%{opacity:0}}.t68{animation-name:t68}@keyframes t68{0%,68%{opacity:0}68.01%,96%{opacity:1}96.01%,100%{opacity:0}}.t70{animation-name:t70}@keyframes t70{0%,70%{opacity:0}70.01%,96%{opacity:1}96.01%,100%{opacity:0}}.t78{animation-name:t78}@keyframes t78{0%,78%{opacity:0}78.01%,96%{opacity:1}96.01%,100%{opacity:0}}.prog{animation:prog 16s steps(1,end) infinite;transform-box:fill-box;transform-origin:left center}@keyframes prog{0%{transform:scaleX(0.000)}11%{transform:scaleX(0.167)}28%{transform:scaleX(0.333)}48%{transform:scaleX(0.500)}68%{transform:scaleX(0.667)}70%{transform:scaleX(0.833)}78%{transform:scaleX(1.000)}96%{transform:scaleX(1)}96.01%,100%{transform:scaleX(0)}}
+.ty0{animation-name:ty0}@keyframes ty0{0%,2%{transform:scaleX(1)}7%,100%{transform:scaleX(0)}}.ty1{animation-name:ty1}@keyframes ty1{0%,20%{transform:scaleX(1)}26%,100%{transform:scaleX(0)}}.ty2{animation-name:ty2}@keyframes ty2{0%,38%{transform:scaleX(1)}44%,100%{transform:scaleX(0)}}.ty3{animation-name:ty3}@keyframes ty3{0%,58%{transform:scaleX(1)}66%,100%{transform:scaleX(0)}}
+@media (prefers-reduced-motion:reduce){.l{animation:none;opacity:1}.ty{animation:none;transform:scaleX(0)}.prog{animation:none}.cur{animation:none}}
+</style>
+</defs>
+<rect width="880" height="520" rx="18" fill="#0a1019"/><rect width="880" height="520" rx="18" fill="url(#dots)"/><rect width="880" height="520" rx="18" fill="url(#halo)"/>
+<g filter="url(#win)">
+<rect x="16" y="16" width="848" height="488" rx="12" fill="#0c131e" stroke="#2a3850"/>
+</g>
+<path d="M16 28a12 12 0 0 1 12-12h824a12 12 0 0 1 12 12v22H16z" fill="url(#bar)"/>
+<line x1="16" y1="50" x2="864" y2="50" stroke="#22304a"/>
+<circle cx="38" cy="33" r="6" fill="#c77b7b"/><circle cx="58" cy="33" r="6" fill="#d9b15f"/><circle cx="78" cy="33" r="6" fill="#7aa2d6"/>
+<rect x="340" y="23" width="200" height="20" rx="6" fill="#0c131e" stroke="#22304a"/>
+<text x="440" y="37" text-anchor="middle" class="wt">facturas-api — aos</text>
+<rect x="616" y="51" width="248" height="427" fill="#0f1826"/>
+<line x1="616" y1="51" x2="616" y2="478" stroke="#22304a"/>
+<text class="hd" x="640" y="80" fill="#d9b15f">GATES DE LA TAREA</text>
+<circle cx="652" cy="112" r="9" fill="none" stroke="#2a3850" stroke-width="1.5"/><text class="gt" x="672" y="110" fill="#5d6c82">Memoria cargada</text><text class="gs" x="672" y="125" fill="#3f4d62">aos refresh</text><g class="l t11"><circle cx="652" cy="112" r="13" fill="#d9b15f" opacity=".18" filter="url(#bl)"/><circle cx="652" cy="112" r="9" fill="#d9b15f"/><path d="M647.5 112l3 3 6-6" fill="none" stroke="#0b121c" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><rect x="668" y="97" width="180" height="34" fill="#0f1826"/><text class="gt" x="672" y="110" fill="#eef2f8">Memoria cargada</text><text class="gs" x="672" y="125" fill="#d9b15f">aos refresh</text></g><line x1="652" y1="123" x2="652" y2="145" stroke="#22304a" stroke-width="1.5"/><circle cx="652" cy="156" r="9" fill="none" stroke="#2a3850" stroke-width="1.5"/><text class="gt" x="672" y="154" fill="#5d6c82">Contrato localizado</text><text class="gs" x="672" y="169" fill="#3f4d62">aos context</text><g class="l t28"><circle cx="652" cy="156" r="13" fill="#7aa2d6" opacity=".18" filter="url(#bl)"/><circle cx="652" cy="156" r="9" fill="#7aa2d6"/><path d="M647.5 156l3 3 6-6" fill="none" stroke="#0b121c" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><rect x="668" y="141" width="180" height="34" fill="#0f1826"/><text class="gt" x="672" y="154" fill="#eef2f8">Contrato localizado</text><text class="gs" x="672" y="169" fill="#7aa2d6">aos context</text></g><line x1="652" y1="167" x2="652" y2="189" stroke="#22304a" stroke-width="1.5"/><circle cx="652" cy="200" r="9" fill="none" stroke="#2a3850" stroke-width="1.5"/><text class="gt" x="672" y="198" fill="#5d6c82">Riesgo clasificado</text><text class="gs" x="672" y="213" fill="#3f4d62">TIER 4R</text><g class="l t48"><circle cx="652" cy="200" r="13" fill="#a3b0a6" opacity=".18" filter="url(#bl)"/><circle cx="652" cy="200" r="9" fill="#a3b0a6"/><path d="M647.5 200l3 3 6-6" fill="none" stroke="#0b121c" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><rect x="668" y="185" width="180" height="34" fill="#0f1826"/><text class="gt" x="672" y="198" fill="#eef2f8">Riesgo clasificado</text><text class="gs" x="672" y="213" fill="#a3b0a6">TIER 4R</text></g><line x1="652" y1="211" x2="652" y2="233" stroke="#22304a" stroke-width="1.5"/><circle cx="652" cy="244" r="9" fill="none" stroke="#2a3850" stroke-width="1.5"/><text class="gt" x="672" y="242" fill="#5d6c82">Lint en verde</text><text class="gs" x="672" y="257" fill="#3f4d62">aos verify</text><g class="l t68"><circle cx="652" cy="244" r="13" fill="#c77b7b" opacity=".18" filter="url(#bl)"/><circle cx="652" cy="244" r="9" fill="#c77b7b"/><path d="M647.5 244l3 3 6-6" fill="none" stroke="#0b121c" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><rect x="668" y="229" width="180" height="34" fill="#0f1826"/><text class="gt" x="672" y="242" fill="#eef2f8">Lint en verde</text><text class="gs" x="672" y="257" fill="#c77b7b">aos verify</text></g><line x1="652" y1="255" x2="652" y2="277" stroke="#22304a" stroke-width="1.5"/><circle cx="652" cy="288" r="9" fill="none" stroke="#2a3850" stroke-width="1.5"/><text class="gt" x="672" y="286" fill="#5d6c82">Tests en verde</text><text class="gs" x="672" y="301" fill="#3f4d62">48 passed</text><g class="l t70"><circle cx="652" cy="288" r="13" fill="#c77b7b" opacity=".18" filter="url(#bl)"/><circle cx="652" cy="288" r="9" fill="#c77b7b"/><path d="M647.5 288l3 3 6-6" fill="none" stroke="#0b121c" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><rect x="668" y="273" width="180" height="34" fill="#0f1826"/><text class="gt" x="672" y="286" fill="#eef2f8">Tests en verde</text><text class="gs" x="672" y="301" fill="#c77b7b">48 passed</text></g><line x1="652" y1="299" x2="652" y2="321" stroke="#22304a" stroke-width="1.5"/><circle cx="652" cy="332" r="9" fill="none" stroke="#2a3850" stroke-width="1.5"/><text class="gt" x="672" y="330" fill="#5d6c82">Fase cerrada</text><text class="gs" x="672" y="345" fill="#3f4d62">[x] + LEDGER</text><g class="l t78"><circle cx="652" cy="332" r="13" fill="#d9b15f" opacity=".18" filter="url(#bl)"/><circle cx="652" cy="332" r="9" fill="#d9b15f"/><path d="M647.5 332l3 3 6-6" fill="none" stroke="#0b121c" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><rect x="668" y="317" width="180" height="34" fill="#0f1826"/><text class="gt" x="672" y="330" fill="#eef2f8">Fase cerrada</text><text class="gs" x="672" y="345" fill="#d9b15f">[x] + LEDGER</text></g>
+<text class="hd" x="640" y="392" fill="#6f7f96">PROGRESO</text>
+<rect x="640" y="402" width="200" height="6" rx="3" fill="#1a2536"/>
+<rect class="prog" x="640" y="402" width="200" height="6" rx="3" fill="url(#pg)"/>
+<text class="gs" x="640" y="432" fill="#6f7f96">5h</text><rect x="664" y="424" width="150" height="5" rx="2.5" fill="#1a2536"/><rect x="664" y="424" width="51" height="5" rx="2.5" fill="#4ade80"/><text class="gs" x="822" y="432" fill="#9aa8bb">34%</text>
+<text class="gs" x="640" y="452" fill="#6f7f96">7d</text><rect x="664" y="444" width="150" height="5" rx="2.5" fill="#1a2536"/><rect x="664" y="444" width="92" height="5" rx="2.5" fill="#f2b24c"/><text class="gs" x="822" y="452" fill="#9aa8bb">61%</text>
+<g class="l t2"><use href="#pp" y="84"/><text class="t" x="214" y="84"><tspan class="cm">aos refresh</tspan></text></g><g class="l t2"><rect class="ty ty0" x="212" y="70" width="360" height="19" fill="#0c131e"/></g><g class="l t7"><text class="t" x="34" y="106"><tspan class="gd">◆</tspan><tspan class="dm"> Recursos   </tspan><tspan class="tx">22:31 · 5h 34% · 7d 61% · 142k tok</tspan></text></g><g class="l t9"><text class="t" x="34" y="126"><tspan class="rd">▲</tspan><tspan class="dm"> Gotcha     </tspan><tspan class="tx">Excel ignora UTF-8 sin BOM </tspan><tspan class="rd">(high)</tspan></text></g><g class="l t11"><text class="t" x="34" y="146"><tspan class="bl">→</tspan><tspan class="dm"> Siguiente  </tspan><tspan class="tx">Fase 3 · POST /invoices/export</tspan></text></g><g class="l t20"><use href="#pp" y="180"/><text class="t" x="214" y="180"><tspan class="cm">aos context "export de facturas"</tspan></text></g><g class="l t20"><rect class="ty ty1" x="212" y="166" width="360" height="19" fill="#0c131e"/></g><g class="l t26"><text class="t" x="34" y="202"><tspan class="dm">  spec      </tspan><tspan class="tx">001-export…prd.md §CA-1</tspan><tspan class="dm">   0.91</tspan></text></g><g class="l t28"><text class="t" x="34" y="222"><tspan class="dm">  contrato  </tspan><tspan class="tx">contracts/http/invoices.yaml</tspan><tspan class="dm"> 0.87</tspan></text></g><g class="l t38"><use href="#pp" y="256"/><text class="t" x="214" y="256"><tspan class="cm">aos risk</tspan></text></g><g class="l t38"><rect class="ty ty2" x="212" y="242" width="360" height="19" fill="#0c131e"/></g><g class="l t44"><text class="t" x="34" y="278"><tspan class="dm">  Nivel     </tspan><tspan class="wa">▲ TIER 4R</tspan><tspan class="dm">  high</tspan></text></g><g class="l t46"><text class="t" x="34" y="298"><tspan class="dm">  Motivo    </tspan><tspan class="tx">área sensible: .aos/contracts/</tspan></text></g><g class="l t48"><text class="t" x="34" y="318"><tspan class="dm">  Skills    </tspan><tspan class="bl">adversarial-review · live-verify</tspan></text></g><g class="l t58"><use href="#pp" y="352"/><text class="t" x="214" y="352"><tspan class="cm">aos verify</tspan></text></g><g class="l t58"><rect class="ty ty3" x="212" y="338" width="360" height="19" fill="#0c131e"/></g><g class="l t66"><text class="t" x="34" y="374"><tspan class="ok">  ✓ PASSED  </tspan><tspan class="tx">LINT  </tspan><tspan class="dm">ruff check .</tspan></text></g><g class="l t68"><text class="t" x="34" y="394"><tspan class="ok">  ✓ PASSED  </tspan><tspan class="tx">TEST  </tspan><tspan class="dm">pytest -q · 48 passed</tspan></text></g><g class="l t70"><text class="t" x="34" y="414"><tspan class="dm">  Resultado </tspan><tspan class="ok">✓ todas las comprobaciones pasaron</tspan></text></g><g class="l t78"><text class="t" x="34" y="446"><tspan class="gd">◆</tspan><tspan class="tx"> Fase 3 </tspan><tspan class="ok">[x]</tspan><tspan class="dm"> · evidencia · lección → LEDGER.md</tspan></text></g>
+<rect class="cur" x="34" y="458" width="8" height="15" fill="#d9b15f"/>
+<path d="M16 478h848v14a12 12 0 0 1-12 12H28a12 12 0 0 1-12-12z" fill="#131c2a"/>
+<line x1="16" y1="478" x2="864" y2="478" stroke="#22304a"/>
+<path d="M16 478h96v26H28a12 12 0 0 1-12-12z" fill="#d9b15f" fill-opacity=".9"/><text class="sb" x="28" y="495" fill="#1a1306">● WORKING</text>
+<text class="sb" x="124" y="495" fill="#8fa0b6">002-export-de-facturas  3/4</text>
+<g class="l t48"><rect x="610" y="483" width="70" height="16" rx="4" fill="#c77b7b" fill-opacity=".2" stroke="#c77b7b" stroke-opacity=".6"/><text class="sb" x="645" y="495" text-anchor="middle" fill="#f0b8b8">TIER 4R</text></g>
+<text class="sb" x="850" y="495" text-anchor="end" fill="#5d6c82">DASS-AOS v0.9.0</text>
 </svg>
