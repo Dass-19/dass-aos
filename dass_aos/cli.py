@@ -154,6 +154,9 @@ def build_parser() -> argparse.ArgumentParser:
     risk_p.add_argument("--project-root", default=".", help="Project root directory (default: current directory)")
     risk_p.add_argument("--json", action="store_true", help="Machine-readable JSON output")
 
+    # 15. statusline (Claude Code statusLine hook; `python -m dass_aos statusline` has a lighter fast-path)
+    subparsers.add_parser("statusline", help="Claude Code statusLine hook: persist 5h/7d rate limits from stdin JSON")
+
     return parser
 
 
@@ -331,6 +334,12 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "risk":
             root = Path(args.project_root).resolve()
             return run_risk(root, as_json=args.json)
+
+        elif args.command == "statusline":
+            from .rate_limits import statusline
+
+            print(statusline(sys.stdin.buffer.read()))
+            return 0
 
     except Exception as exc:
         print(f"[aos ERROR]: {exc}", file=sys.stderr)

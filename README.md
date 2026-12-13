@@ -200,6 +200,7 @@ Los servidores MCP (`codebase-memory`, `context7`) se declaran de forma neutral 
 | `aos sync` · `aos update` | Regenera bloques gestionados · migra `.aos/` a la versión instalada |
 | `aos adapt-native <herramienta> [--dry-run] [--yes]` | Genera los nativos de `claude-code` o `antigravity` |
 | `aos tui [--interval <seg>]` | Centro de mando |
+| `aos statusline` | Hook *statusLine* de Claude Code: guarda los límites 5h/7d (`python -m dass_aos statusline` es la variante más rápida) |
 
 ---
 
@@ -243,7 +244,7 @@ Los roles y skills del motor se extienden sin tocarlos ([ADR-003](.aos/decisions
 
 ```bash
 ruff check .
-python -m unittest discover -b -s tests -p "test_*.py"   # 201 tests
+python -m unittest discover -b -s tests -p "test_*.py"   # 202 tests
 ```
 
 Arquitectura en [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) · contribución en [CONTRIBUTING.md](CONTRIBUTING.md) · decisiones en [`.aos/decisions/`](.aos/decisions/). DASS-AOS se desarrolla con DASS-AOS.
