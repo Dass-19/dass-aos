@@ -1,0 +1,71 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 300" width="880" height="300" role="img" aria-label="Seis pilares de DASS-AOS: memoria, contratos, verificación, riesgo, harness lean y control TUI">
+  <title>Los seis pilares de DASS-AOS</title>
+  <defs>
+    <style>
+      .card { fill: #111a27; stroke: #243044; stroke-width: 1; }
+      .n { font: 700 12px "Cascadia Code", "Fira Code", Consolas, monospace; letter-spacing: 1px; }
+      .h { font: 700 17px "Segoe UI", "Helvetica Neue", Arial, sans-serif; fill: #e9eef5; }
+      .d { font: 400 12.5px "Segoe UI", "Helvetica Neue", Arial, sans-serif; fill: #9aa8bb; }
+      .c { font: 400 11.5px "Cascadia Code", "Fira Code", Consolas, monospace; }
+    </style>
+  </defs>
+  <rect x="0" y="0" width="880" height="300" rx="14" fill="#0b121c"/>
+
+  <!-- fila 1 -->
+  <g transform="translate(16,16)">
+    <rect class="card" width="273" height="126" rx="10"/>
+    <rect width="273" height="4" rx="2" fill="#b89146"/>
+    <text class="n" x="18" y="30" fill="#d9b15f">01 · MEMORIA</text>
+    <text class="h" x="18" y="56">No repite errores pagados</text>
+    <text class="d" x="18" y="80">Gotchas por gravedad, LEDGER con</text>
+    <text class="d" x="18" y="97">evidencia, ADRs y RAG local híbrido.</text>
+    <text class="c" x="18" y="116" fill="#d9b15f">aos refresh · aos context</text>
+  </g>
+  <g transform="translate(303,16)">
+    <rect class="card" width="273" height="126" rx="10"/>
+    <rect width="273" height="4" rx="2" fill="#537195"/>
+    <text class="n" x="18" y="30" fill="#7aa2d6">02 · CONTRATOS</text>
+    <text class="h" x="18" y="56">No inventa interfaces</text>
+    <text class="d" x="18" y="80">PRD → TRD → OpenAPI / CloudEvents.</text>
+    <text class="d" x="18" y="97">Solo se implementa lo declarado.</text>
+    <text class="c" x="18" y="116" fill="#7aa2d6">.aos/contracts/ · aos spec</text>
+  </g>
+  <g transform="translate(590,16)">
+    <rect class="card" width="274" height="126" rx="10"/>
+    <rect width="274" height="4" rx="2" fill="#844747"/>
+    <text class="n" x="18" y="30" fill="#c77b7b">03 · VERIFICACIÓN</text>
+    <text class="h" x="18" y="56">Terminado = demostrado</text>
+    <text class="d" x="18" y="80">Lint, tests, SAST/IaC, verificación en</text>
+    <text class="d" x="18" y="97">vivo y hooks pre-commit / pre-push.</text>
+    <text class="c" x="18" y="116" fill="#c77b7b">aos verify · aos scan</text>
+  </g>
+
+  <!-- fila 2 -->
+  <g transform="translate(16,158)">
+    <rect class="card" width="273" height="126" rx="10"/>
+    <rect width="273" height="4" rx="2" fill="#5b635d"/>
+    <text class="n" x="18" y="30" fill="#a3b0a6">04 · RIESGO</text>
+    <text class="h" x="18" y="56">Proceso proporcional</text>
+    <text class="d" x="18" y="80">TIER 0 / 1 / 4R según áreas sensibles</text>
+    <text class="d" x="18" y="97">y alcance, no por número de archivos.</text>
+    <text class="c" x="18" y="116" fill="#a3b0a6">aos risk · adversarial-review</text>
+  </g>
+  <g transform="translate(303,158)">
+    <rect class="card" width="273" height="126" rx="10"/>
+    <rect width="273" height="4" rx="2" fill="#b89146"/>
+    <text class="n" x="18" y="30" fill="#d9b15f">05 · HARNESS LEAN</text>
+    <text class="h" x="18" y="56">Menos tokens, mismos gates</text>
+    <text class="d" x="18" y="80">Delegación opcional, perfil por</text>
+    <text class="d" x="18" y="97">herramienta y lint de anti-patrones.</text>
+    <text class="c" x="18" y="116" fill="#d9b15f">harness_profile · aos doctor</text>
+  </g>
+  <g transform="translate(590,158)">
+    <rect class="card" width="274" height="126" rx="10"/>
+    <rect width="274" height="4" rx="2" fill="#537195"/>
+    <text class="n" x="18" y="30" fill="#7aa2d6">06 · CONTROL</text>
+    <text class="h" x="18" y="56">Todo en vivo, en terminal</text>
+    <text class="d" x="18" y="80">PTY, grafo de subagentes, PENDING,</text>
+    <text class="d" x="18" y="97">tokens con costo y límites 5h/7d.</text>
+    <text class="c" x="18" y="116" fill="#7aa2d6">aos tui</text>
+  </g>
+</svg>
