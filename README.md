@@ -39,7 +39,7 @@ Los agentes de IA escriben buen código, pero empiezan cada sesión desde cero. 
 **DASS-AOS** cubre ese hueco. Es un CLI que se instala en cualquier repositorio, sin importar el stack, y les da a **Claude Code**, **Antigravity**, **Codex**, **Cursor**, **Windsurf**, **Gemini CLI** y **OpenCode** tres cosas: memoria entre sesiones, contratos que no pueden saltarse y verificación proporcional al riesgo. Todo vive en `.aos/` como texto plano versionado con el resto del código. Tú decides qué se construye; el agente lo hace y deja la evidencia.
 
 <p align="center">
-  <img src="docs/assets/pilares.svg" width="880" alt="Seis pilares: memoria, contratos, verificación, riesgo, harness lean y control">
+  <img src="docs/assets/brand/pilares.svg" width="880" alt="Seis pilares: memoria, contratos, verificación, riesgo, harness lean y control">
 </p>
 
 ---
@@ -75,7 +75,7 @@ Para traer mejoras a un proyecto que ya lo usa: `pip install -U …` y después 
 ## Cómo funciona
 
 <p align="center">
-  <img src="docs/assets/ciclo.svg" width="880" alt="Ciclo: sesión, contexto, ejecución, verificación y cierre">
+  <img src="docs/assets/brand/ciclo.svg" width="880" alt="Ciclo: sesión, contexto, ejecución, verificación y cierre">
 </p>
 
 Cada tarea pasa por el mismo ciclo. No hace falta pedírselo al agente: las instrucciones y los hooks que genera `aos init` ya lo guían.
@@ -96,7 +96,7 @@ Cada tarea pasa por el mismo ciclo. No hace falta pedírselo al agente: las inst
 5. **Cierre.** La fase se marca `[x]` en el plan junto con su evidencia. Si hubo algo no obvio, queda en `LEDGER.md` o en un gotcha, y la próxima sesión ya lo sabe.
 
 <p align="center">
-  <img src="docs/assets/demo-ciclo.svg" width="880" alt="Demo animada: aos refresh, aos context, aos risk y aos verify, con los gates de la tarea encendiéndose">
+  <img src="docs/assets/brand/demo-ciclo.svg" width="880" alt="Demo animada: aos refresh, aos context, aos risk y aos verify, con los gates de la tarea encendiéndose">
 </p>
 
 ### Proceso proporcional al riesgo
@@ -175,7 +175,7 @@ Claude Code solo expone sus límites de uso a la *status line*. Para que `aos` l
 ## Arquitectura
 
 <p align="center">
-  <img src="docs/assets/arquitectura.svg" width="880" alt="Arquitectura: .aos/ como fuente única, adapt-native hacia las herramientas, aos tui observando y el CLI manteniendo el estado">
+  <img src="docs/assets/brand/arquitectura.svg" width="880" alt="Arquitectura: .aos/ como fuente única, adapt-native hacia las herramientas, aos tui observando y el CLI manteniendo el estado">
 </p>
 
 Hay una sola fuente de verdad: `.aos/` ([ADR-002](.aos/decisions/ADR-002-hibrido-cli-estado-local.md)). Alrededor de ella trabajan tres piezas:
