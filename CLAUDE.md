@@ -1,7 +1,7 @@
 # CLAUDE.md — Instrucciones del Proyecto
 
 <!-- DASS-AOS-MANAGED-START -->
-# DASS-AOS (v0.9.0) · Estado en `.aos/`
+# DASS-AOS (v0.10.0) · Estado en `.aos/`
 
 ## Cómo trabajar aquí
 Objetivo: cada tarea acaba con sus criterios cumplidos y verificados, sin romper contratos.
@@ -15,9 +15,6 @@ Objetivo: cada tarea acaba con sus criterios cumplidos y verificados, sin romper
 - **Decision Ladder (Ponytail)**: (1) **YAGNI**, (2) reutilizar del repo, (3) stdlib, (4) primitiva nativa, (5) código mínimo (`# ponytail: <motivo>`). Nunca salta contratos ni gates.
 - **Estilo (`response_style: concise`)**: directo y conciso al usuario (sin preámbulos ni relleno). **Subagente↔orquestador** siempre en **caveman estricto** (`archivo:línea | cambio | comando+resultado | veredicto`). **Exclusión**: PRDs, TRDs, planes, ADRs, contratos, gotchas y recibos de `adversarial-review` mantienen formato íntegro.
 - **RTK**: Si `rtk` está en `PATH`, prefija comandos ruidosos (`rtk git/pytest/npm/cargo/docker`); **nunca** envuelvas `aos`/`dass_aos` ni salida JSON (`--json`, `-o json`). Si `rtk` ya resumió, no re-ejecutes sin `rtk` salvo fallo ambiguo.
-
-## Adaptación Nativa
-Si falta `.aos/native/<tu-herramienta>.json` o está DESACTUALIZADO: con generador (`antigravity`, `claude-code`) ejecuta `aos adapt-native <herramienta> --yes`; si no, sigue `.aos/skills/specs/adapt-native.md` (`adapt-native`).
 
 ## Roles y Skills
 - Roles en `.aos/agents/` (7) · Skills en `.aos/skills/specs/` (20) · CLI: `init`, `refresh`, `context`, `verify`, `scan`, `plan`, `sync`, `risk`.

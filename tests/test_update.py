@@ -70,6 +70,40 @@ class TestUpdate(unittest.TestCase):
         code = run_update(self.temp_dir)
         self.assertEqual(code, 0)
 
+    def test_update_refreshes_pristine_bin_scripts_plan_templates_and_protected_paths(self):
+        # Arrange
+        init_project(self.temp_dir, project_name="legacy-bin", tools=["claude-code"])
+        cfg_file = self.temp_dir / ".aos" / "config.json"
+        cfg = json.loads(cfg_file.read_text(encoding="utf-8"))
+        cfg.pop("protected_paths", None)
+        cfg.pop("protected_paths_mode", None)
+        cfg_file.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+
+        smoke = self.temp_dir / ".aos" / "skills" / "bin" / "run_smoke_test.py"
+        smoke.write_text(
+            '#!/usr/bin/env python3\n"""Minimal contract-aware smoke test. Extend per project."""\nprint("old")\n',
+            encoding="utf-8",
+        )
+        custom_bin = self.temp_dir / ".aos" / "skills" / "bin" / "git_atomic_commit.py"
+        custom_bin.write_text("#!/usr/bin/env python3\n# Mi script personalizado\nprint('keep')\n", encoding="utf-8")
+        feat_plan = self.temp_dir / ".aos" / "plans" / "templates" / "feature.md"
+        feat_plan.write_text(
+            "# Plan: Feature — {{SHORT_TITLE}}\n\n> Objetivo (Definition of Done): {{MEASURABLE_CRITERIA}}\n",
+            encoding="utf-8",
+        )
+
+        # Act
+        res = update_project(self.temp_dir)
+
+        # Assert
+        updated_cfg = json.loads(cfg_file.read_text(encoding="utf-8"))
+        self.assertIn(".aos/contracts/", updated_cfg["protected_paths"])
+        self.assertEqual(updated_cfg["protected_paths_mode"], "warn")
+        self.assertIn("def run_suite", smoke.read_text(encoding="utf-8"))
+        self.assertIn("Mi script personalizado", custom_bin.read_text(encoding="utf-8"))
+        self.assertIn("AAA", feat_plan.read_text(encoding="utf-8"))
+        self.assertTrue(any("OMITIDO" in c and "git_atomic_commit.py" in c for c in res["changes"]), res["changes"])
+
 
 if __name__ == "__main__":
     unittest.main()

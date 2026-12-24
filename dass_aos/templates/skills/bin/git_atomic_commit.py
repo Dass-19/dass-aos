@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# DASS-AOS-GENERATED: no editar; overrides propios en un script separado
 """Cross-platform script for true atomic commits with specified files."""
 import argparse
 import subprocess

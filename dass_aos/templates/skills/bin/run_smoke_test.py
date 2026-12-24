@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# DASS-AOS-GENERATED: no editar; overrides propios en un script separado
 """Contract-driven API smoke test runner (pure stdlib, zero mandatory dependencies).
 
 Supports:

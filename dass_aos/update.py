@@ -8,7 +8,15 @@ from pathlib import Path
 from typing import Dict, List
 
 from .bootstrap import GIT_HOOKS
-from .constants import AOS_DIR_NAME, DEFAULT_DENY_PATHS, TEMPLATES_DIR, VERSION, configure_utf8_output
+from .constants import (
+    AOS_DIR_NAME,
+    DEFAULT_DENY_PATHS,
+    DEFAULT_PROTECTED_PATHS,
+    DEFAULT_PROTECTED_PATHS_MODE,
+    TEMPLATES_DIR,
+    VERSION,
+    configure_utf8_output,
+)
 from .native import ADAPTERS, get_adapter
 from .sync import sync_all_instructions, sync_engine_docs
 from .ui import Card, bold, dim, green, red, yellow
@@ -56,6 +64,31 @@ def update_custom_skill_cost(skill_file: Path) -> bool:
     return True
 
 
+_BIN_MARKER = "# DASS-AOS-GENERATED"
+_LEGACY_BIN_HEADERS = (
+    "Minimal contract-aware smoke test.",
+    "Cross-platform script for true atomic commits",
+)
+_PLAN_TEMPLATE_MARKER = "<!-- DASS-AOS-GENERATED"
+_LEGACY_PLAN_PLACEHOLDERS = ("{{MEASURABLE_CRITERIA}}", "{{SHORT_TITLE}}")
+
+
+def _is_pristine_bin_script(content: str, template_content: str) -> bool:
+    if content == template_content:
+        return True
+    if _BIN_MARKER in content:
+        return True
+    return any(hdr in content for hdr in _LEGACY_BIN_HEADERS)
+
+
+def _is_pristine_plan_template(content: str, template_content: str) -> bool:
+    if content == template_content:
+        return True
+    if _PLAN_TEMPLATE_MARKER in content:
+        return True
+    return all(tok in content for tok in _LEGACY_PLAN_PLACEHOLDERS)
+
+
 def update_project(project_root: Path) -> Dict[str, object]:
     """Upgrade an existing project's .aos/ state to the current DASS-AOS version."""
     project_root = project_root.resolve()
@@ -83,6 +116,14 @@ def update_project(project_root: Path) -> Dict[str, object]:
     if not config.get("deny_paths"):
         config["deny_paths"] = DEFAULT_DENY_PATHS
         changes.append("añadido `deny_paths` (secretos)")
+
+    if config.get("protected_paths") is None:
+        config["protected_paths"] = list(DEFAULT_PROTECTED_PATHS)
+        changes.append("añadido `protected_paths` (rutas de aceptación/contratos/hooks)")
+
+    if config.get("protected_paths_mode") is None:
+        config["protected_paths_mode"] = DEFAULT_PROTECTED_PATHS_MODE
+        changes.append(f"añadido `protected_paths_mode`: {DEFAULT_PROTECTED_PATHS_MODE}")
 
     tools = config.get("tools") or []
     if not isinstance(tools, list):
@@ -144,12 +185,43 @@ def update_project(project_root: Path) -> Dict[str, object]:
             git_hook.write_bytes(body.encode("utf-8"))
             changes.append(f"actualizado .git/hooks/{hook_name}")
 
-    # 6. Copy canonical skill bin scripts if missing
-    for f in (TEMPLATES_DIR / "skills" / "bin").glob("*.py"):
+    # 6. Copy/update canonical skill bin scripts (preserve custom scripts without marker)
+    for f in sorted((TEMPLATES_DIR / "skills" / "bin").glob("*.py")):
         target = aos_dir / "skills" / "bin" / f.name
+        tmpl_text = f.read_text(encoding="utf-8").replace("\r\n", "\n")
         if not target.exists():
             shutil.copy2(f, target)
             changes.append(f"creado helper de skill: .aos/skills/bin/{f.name}")
+            continue
+        cur_text = target.read_text(encoding="utf-8", errors="replace").replace("\r\n", "\n")
+        if cur_text == tmpl_text:
+            continue
+        if _is_pristine_bin_script(cur_text, tmpl_text):
+            target.write_bytes(tmpl_text.encode("utf-8"))
+            changes.append(f"actualizado helper de skill: .aos/skills/bin/{f.name}")
+        else:
+            changes.append(f".aos/skills/bin/{f.name}: OMITIDO: editado a mano (no se sobrescribe)")
+
+    # 6b. Copy/update canonical plan templates (preserve custom templates)
+    plans_tmpl_src = TEMPLATES_DIR / "plans" / "templates"
+    plans_tmpl_dst = aos_dir / "plans" / "templates"
+    if plans_tmpl_src.is_dir():
+        plans_tmpl_dst.mkdir(parents=True, exist_ok=True)
+        for f in sorted(plans_tmpl_src.glob("*.md")):
+            target = plans_tmpl_dst / f.name
+            tmpl_text = f.read_text(encoding="utf-8").replace("\r\n", "\n")
+            if not target.exists():
+                target.write_bytes(tmpl_text.encode("utf-8"))
+                changes.append(f"creada plantilla de plan: .aos/plans/templates/{f.name}")
+                continue
+            cur_text = target.read_text(encoding="utf-8", errors="replace").replace("\r\n", "\n")
+            if cur_text == tmpl_text:
+                continue
+            if _is_pristine_plan_template(cur_text, tmpl_text):
+                target.write_bytes(tmpl_text.encode("utf-8"))
+                changes.append(f"actualizada plantilla de plan: .aos/plans/templates/{f.name}")
+            else:
+                changes.append(f".aos/plans/templates/{f.name}: OMITIDO: editado a mano (no se sobrescribe)")
 
     # 7. Sync engine docs (ADR-003: skills and agents)
     skipped = sync_engine_docs(project_root)
