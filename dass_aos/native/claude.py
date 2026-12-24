@@ -27,6 +27,13 @@ RTK_PRE_TOOL_COMMAND = (
     'python -c "import json,sys; from dass_aos.native.claude import rtk_pre_tool_hook; '
     'sys.stdout.write(rtk_pre_tool_hook(sys.stdin.buffer.read()))" 2>/dev/null || true'
 )
+STOP_GATE_MAX_RETRIES = 3
+STOP_GATE_COMMAND = (
+    'cd "${CLAUDE_PROJECT_DIR:-.}" && { '
+    'python -c "import pathlib,sys; from dass_aos.native.claude import stop_gate_hook; sys.exit(stop_gate_hook(pathlib.Path.cwd(), sys.stdin.buffer.read()))" '
+    '|| py -c "import pathlib,sys; from dass_aos.native.claude import stop_gate_hook; sys.exit(stop_gate_hook(pathlib.Path.cwd(), sys.stdin.buffer.read()))" '
+    '|| python3 -c "import pathlib,sys; from dass_aos.native.claude import stop_gate_hook; sys.exit(stop_gate_hook(pathlib.Path.cwd(), sys.stdin.buffer.read()))"; }'
+)
 
 
 def rewrite_command_for_rtk(command: str) -> Optional[str]:
@@ -79,6 +86,70 @@ def _only_our_rtk_hooks(group) -> bool:
     """A PreToolUse group is ours only if every hook in it invokes `rtk_pre_tool_hook`."""
     hooks = group.get("hooks") if isinstance(group, dict) else None
     return bool(hooks) and all("rtk_pre_tool_hook" in str(h.get("command", "")) for h in hooks if isinstance(h, dict))
+
+
+def _only_our_stop_hooks(group) -> bool:
+    """A Stop group is ours only if every hook in it invokes `stop_gate_hook`."""
+    hooks = group.get("hooks") if isinstance(group, dict) else None
+    return bool(hooks) and all("stop_gate_hook" in str(h.get("command", "")) for h in hooks if isinstance(h, dict))
+
+
+def stop_gate_hook(project_root: Path, stdin: bytes) -> int:
+    """Opt-in Claude Code Stop hook: runs isolated `aos verify --compact --changed` with a 3-retry cap.
+
+    Returns 2 on failure (Claude Code feeds stderr back and continues), or 0 on pass / retry cap reached.
+    """
+    import io
+    import sys
+    from contextlib import redirect_stdout
+
+    from ..constants import AOS_DIR_NAME
+    from ..verifier import run_verification
+
+    try:
+        payload = json.loads(stdin.decode("utf-8-sig") or "{}")
+    except Exception:
+        payload = {}
+    if not isinstance(payload, dict):
+        payload = {}
+    session_id = re.sub(r"[^a-zA-Z0-9._-]", "_", str(payload.get("session_id") or "default"))
+    state_dir = project_root / AOS_DIR_NAME / "native" / ".stop-retries"
+    state_file = state_dir / f"{session_id}.count"
+
+    try:
+        attempts = int(state_file.read_text(encoding="utf-8").strip()) if state_file.is_file() else 0
+    except (OSError, ValueError):
+        attempts = 0
+
+    buf = io.StringIO()
+    with redirect_stdout(buf):
+        rc = run_verification(project_root, check_type="all", compact=True, changed_only=True)
+    if rc == 0:
+        try:
+            state_file.unlink()
+        except OSError:
+            pass
+        return 0
+
+    attempts += 1
+    if attempts > STOP_GATE_MAX_RETRIES:
+        print(f"[DASS-AOS] stop_gate alcanzó el tope de {STOP_GATE_MAX_RETRIES} reintentos; revisa el fallo antes de entregar.", file=sys.stderr)
+        try:
+            state_file.unlink()
+        except OSError:
+            pass
+        return 0
+
+    try:
+        state_dir.mkdir(parents=True, exist_ok=True)
+        state_file.write_text(str(attempts), encoding="utf-8")
+    except OSError:
+        pass
+    out_lines = [ln for ln in buf.getvalue().splitlines() if ln.strip()][-40:]
+    if out_lines:
+        print("\n".join(out_lines), file=sys.stderr)
+    print(f"[DASS-AOS] stop_gate falló (intento {attempts}/{STOP_GATE_MAX_RETRIES}); corrige los errores reportados.", file=sys.stderr)
+    return 2
 
 
 class ClaudeAdapter(NativeAdapter):
@@ -146,6 +217,31 @@ class ClaudeAdapter(NativeAdapter):
                 JsonMerge(".claude/settings.local.json", ["hooks", "PreToolUse"], [rtk_entry], "hooks.PreToolUse",
                           owns=_only_our_rtk_hooks)
             )
+        from ..sync import read_config
+
+        try:
+            cfg = read_config(self.root)
+        except (ValueError, OSError):
+            cfg = {}
+        if cfg.get("stop_gate") is True:
+            stop_entry = {
+                "hooks": [{"type": "command", "shell": "bash", "timeout": 120, "command": STOP_GATE_COMMAND}],
+            }
+            merges.append(
+                JsonMerge(".claude/settings.local.json", ["hooks", "Stop"], [stop_entry], "hooks.Stop",
+                          owns=_only_our_stop_hooks)
+            )
+        else:
+            existing_stop = (
+                self.load_json(self.root / ".claude" / "settings.local.json")
+                .get("hooks", {})
+                .get("Stop", [])
+            )
+            if isinstance(existing_stop, list) and any(_only_our_stop_hooks(g) for g in existing_stop):
+                merges.append(
+                    JsonMerge(".claude/settings.local.json", ["hooks", "Stop"], [], "hooks.Stop",
+                              owns=_only_our_stop_hooks)
+                )
         return merges
 
     def registered_mcp(self) -> Iterable[str]:

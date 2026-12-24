@@ -1,6 +1,6 @@
 """Read-only telemetry collector for DASS-AOS TUI and real-time monitoring.
 
-Pure Python standard library (>=3.8) with zero external runtime dependencies.
+Pure Python standard library (>=3.8) by default; uses optional orjson when installed (ADR-012).
 Aggregates `.aos/` state, Git status, and local Claude Code / Antigravity
 session & background task activity defensively.
 """
@@ -16,9 +16,14 @@ import subprocess
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 from urllib.parse import unquote, urlparse
 from urllib.request import url2pathname
+
+try:
+    import orjson as _orjson  # type: ignore[import-not-found]
+except ImportError:
+    _orjson = None
 
 from .constants import AOS_DIR_NAME, TOOL_FILES
 from .doctor import CHARS_PER_TOKEN, Finding, collect_findings
@@ -32,6 +37,21 @@ from .status import (
     build_report,
     count_unanswered_questions,
 )
+
+
+def _json_loads(data: Union[str, bytes, bytearray]) -> Any:
+    """Parse JSON via optional `orjson` with transparent stdlib `json` fallback (ADR-012)."""
+    if _orjson is not None:
+        try:
+            return _orjson.loads(data)
+        except _orjson.JSONDecodeError:
+            # Fallback to stdlib for invalid UTF-8 bytes, NaN/Infinity, and ints > 64-bit
+            if isinstance(data, (bytes, bytearray)):
+                return json.loads(data.decode("utf-8", errors="replace"))
+            return json.loads(data)
+    if isinstance(data, (bytes, bytearray)):
+        return json.loads(data.decode("utf-8", errors="replace"))
+    return json.loads(data)
 
 _PHASE_RE = re.compile(r"^- \[([ xX])\]\s+(.+)$")
 _ACTIVE_TASK_WINDOW_SECONDS = 15.0
@@ -1046,7 +1066,7 @@ def _clean_preview_text(raw: Any, limit: int = 160) -> str:
             return ""
         if txt.startswith("{"):
             try:
-                obj = json.loads(txt)
+                obj = _json_loads(txt)
             except ValueError:
                 m_sum = _TRUNC_JSON_SUMMARY_RE.search(txt)
                 if m_sum:
@@ -1101,7 +1121,7 @@ def _read_claude_default_permission_mode(project_root: Path, claude_home: Path) 
             try:
                 if not p.is_file():
                     return ""
-                data = json.loads(p.read_text(encoding="utf-8", errors="replace"))
+                data = _json_loads(p.read_text(encoding="utf-8", errors="replace"))
             except (OSError, ValueError):
                 return ""
             if not isinstance(data, dict):
@@ -1150,7 +1170,7 @@ def _parse_claude_jsonl(
             if not line:
                 continue
             try:
-                obj = json.loads(line)
+                obj = _json_loads(line)
             except ValueError:
                 continue
             if not isinstance(obj, dict):
@@ -1421,7 +1441,7 @@ def _parse_claude_subagent_pair(meta_path: Optional[Path], jsonl_path: Optional[
         meta: Dict[str, Any] = {}
         if meta_path and meta_path.is_file():
             try:
-                loaded = json.loads(meta_path.read_text(encoding="utf-8", errors="replace"))
+                loaded = _json_loads(meta_path.read_text(encoding="utf-8", errors="replace"))
                 if isinstance(loaded, dict):
                     meta = loaded
             except (OSError, ValueError):
@@ -1454,7 +1474,7 @@ def _parse_claude_subagent_pair(meta_path: Optional[Path], jsonl_path: Optional[
             first_line = next((ln.strip() for ln in head_chunk.splitlines() if ln.strip()), "")
             if first_line:
                 try:
-                    fobj = json.loads(first_line)
+                    fobj = _json_loads(first_line)
                     if isinstance(fobj, dict) and fobj.get("timestamp"):
                         started_at = _parse_timestamp(fobj.get("timestamp"), fallback=started_at)
                 except ValueError:
@@ -1462,7 +1482,7 @@ def _parse_claude_subagent_pair(meta_path: Optional[Path], jsonl_path: Optional[
             raw_tail = _read_tail_lines(jsonl_path, max_bytes=49_152, max_lines=50)
             for rln in raw_tail:
                 try:
-                    robj = json.loads(rln)
+                    robj = _json_loads(rln)
                 except ValueError:
                     continue
                 if not isinstance(robj, dict):
@@ -1557,7 +1577,7 @@ def _parse_claude_workflow_run(
     def _build() -> Optional[AgentTaskInfo]:
         try:
             st = wf_json_path.stat()
-            data = json.loads(wf_json_path.read_text(encoding="utf-8", errors="replace"))
+            data = _json_loads(wf_json_path.read_text(encoding="utf-8", errors="replace"))
         except (OSError, ValueError):
             return None
         if not isinstance(data, dict):
@@ -1676,7 +1696,7 @@ def _parse_claude_workflow_run(
                     pass
                 for jln in _read_tail_lines(jpath, max_bytes=131_072, max_lines=300):
                     try:
-                        jobj = json.loads(jln)
+                        jobj = _json_loads(jln)
                     except ValueError:
                         continue
                     if not isinstance(jobj, dict):
@@ -1716,7 +1736,7 @@ def _parse_claude_workflow_run(
                 jsonl_f = sub_wf_dir / f"agent-{aid}.jsonl"
                 if meta_f.is_file() and not node.model:
                     try:
-                        mdata = json.loads(meta_f.read_text(encoding="utf-8", errors="replace"))
+                        mdata = _json_loads(meta_f.read_text(encoding="utf-8", errors="replace"))
                         if isinstance(mdata, dict):
                             node.model = str(mdata.get("model") or mdata.get("pickedEffortModel") or "").strip()
                     except (OSError, ValueError):
@@ -1735,7 +1755,7 @@ def _parse_claude_workflow_run(
                     last_t = ""
                     for rln in _read_tail_lines(jsonl_f, max_bytes=24_576, max_lines=30):
                         try:
-                            robj = json.loads(rln)
+                            robj = _json_loads(rln)
                         except ValueError:
                             continue
                         if not isinstance(robj, dict):
@@ -1882,7 +1902,7 @@ def _collect_claude_tasks(
     for path in task_files:
         try:
             st = path.stat()
-            data = json.loads(path.read_text(encoding="utf-8", errors="replace"))
+            data = _json_loads(path.read_text(encoding="utf-8", errors="replace"))
         except (OSError, ValueError):
             continue
         if not isinstance(data, dict):
@@ -2194,7 +2214,7 @@ def _read_new_jsonl_lines(
                 if line_needles is not None and not any(n in raw_bytes for n in line_needles):
                     continue
                 try:
-                    obj = json.loads(raw_bytes.decode("utf-8", errors="replace"))
+                    obj = _json_loads(raw_bytes)
                 except ValueError:
                     continue
                 if isinstance(obj, dict):
@@ -2315,7 +2335,7 @@ def _read_completed_wf_token_meta(wf_path: Path) -> Optional[Tuple[str, int, str
 
     def _build() -> Optional[Tuple[str, int, str]]:
         try:
-            data = json.loads(wf_path.read_text(encoding="utf-8", errors="replace"))
+            data = _json_loads(wf_path.read_text(encoding="utf-8", errors="replace"))
         except (OSError, ValueError):
             return None
         if not isinstance(data, dict):
@@ -2691,7 +2711,7 @@ def _collect_claude_team_members(claude_home: Path) -> Dict[str, List[str]]:
     by_session: Dict[str, List[str]] = {}
     for cfg in cfg_files:
         try:
-            data = json.loads(cfg.read_text(encoding="utf-8", errors="replace"))
+            data = _json_loads(cfg.read_text(encoding="utf-8", errors="replace"))
         except (OSError, ValueError):
             continue
         if not isinstance(data, dict):
@@ -2732,7 +2752,7 @@ def _collect_claude_sessions(
     if session_files:
         for path in session_files:
             try:
-                data = json.loads(path.read_text(encoding="utf-8", errors="replace"))
+                data = _json_loads(path.read_text(encoding="utf-8", errors="replace"))
             except (OSError, ValueError):
                 continue
             if not isinstance(data, dict):
@@ -3010,7 +3030,7 @@ def _antigravity_workspace_conversations(
         if conv_id and (stitle or app_dir or step_count or preview):
             meta_map[conv_id] = (stitle, app_dir, step_count, preview)
         try:
-            uris = json.loads(uris_json or "[]")
+            uris = _json_loads(uris_json or "[]")
         except ValueError:
             continue
         for uri in uris if isinstance(uris, list) else []:
@@ -3056,7 +3076,7 @@ def _extract_agy_tc_args(tc: Dict[str, Any]) -> Dict[str, Any]:
     for k, v in raw.items():
         if isinstance(v, str) and len(v) >= 2 and v[0] in ('"', "[", "{"):
             try:
-                out[k] = json.loads(v)
+                out[k] = _json_loads(v)
                 continue
             except ValueError:
                 pass
@@ -3171,7 +3191,7 @@ def _parse_antigravity_transcript(transcript: Path, conv_id: str, project_root: 
             if not line:
                 continue
             try:
-                obj = json.loads(line)
+                obj = _json_loads(line)
             except ValueError:
                 continue
             if not isinstance(obj, dict):

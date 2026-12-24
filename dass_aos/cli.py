@@ -84,6 +84,8 @@ def build_parser() -> argparse.ArgumentParser:
     verify_p.add_argument("--type", choices=["all", "lint", "test", "migration"], default="all", help="Verification type")
     verify_p.add_argument("--strict", action="store_true", help="Fail if no command is configured")
     verify_p.add_argument("--compact", action="store_true", help="Suppress noisy command output unless a check fails")
+    verify_p.add_argument("--tests", default=None, help="Run only specific test paths/patterns (isolated phase gate)")
+    verify_p.add_argument("--changed", action="store_true", help="Run only tests related to git-modified/untracked files")
 
     # 6. generate-client
     gen_p = subparsers.add_parser("generate-client", help="Generate typed client stubs from OpenAPI contract")
@@ -276,7 +278,14 @@ def main(argv: list[str] | None = None) -> int:
 
         elif args.command == "verify":
             root = Path(args.project_root).resolve()
-            return run_verification(root, check_type=args.type, strict=args.strict, compact=args.compact)
+            return run_verification(
+                root,
+                check_type=args.type,
+                strict=args.strict,
+                compact=args.compact,
+                tests=args.tests,
+                changed_only=args.changed,
+            )
 
         elif args.command == "generate-client":
             contract = Path(args.contract).resolve()

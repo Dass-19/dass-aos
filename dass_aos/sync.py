@@ -248,15 +248,23 @@ def resolve_harness_profile(project_root: Path, target_file: Optional[str] = Non
     return raw
 
 
-def _target_tool_is_adapted(target_file: str, project_root: Path) -> bool:
+def _target_tool_is_adapted(
+    target_file: str,
+    project_root: Path,
+    *,
+    _native_status: Optional[Dict[str, str]] = None,
+) -> bool:
     """True when the tool owning `target_file` has an up-to-date native manifest."""
     file_to_tool = {v: k for k, v in TOOL_FILES.items()}
     tool = file_to_tool.get(target_file)
     if not tool:
         return False
-    from .native.manifest import native_status  # native imports sync: resolve at call time
+    if _native_status is not None:
+        state = _native_status.get(tool, "")
+    else:
+        from .native.manifest import native_status  # native imports sync: resolve at call time
 
-    state = native_status(project_root).get(tool, "")
+        state = native_status(project_root).get(tool, "")
     return bool(state) and "DESACTUALIZADO" not in state
 
 
@@ -280,13 +288,20 @@ LEAN_LIFECYCLE = [
 ]
 
 
-def build_managed_block(target_file: str, project_root: Path) -> str:
+def build_managed_block(
+    target_file: str,
+    project_root: Path,
+    *,
+    _available_agents: Optional[List[str]] = None,
+    _available_skills: Optional[List[str]] = None,
+    _native_status: Optional[Dict[str, str]] = None,
+) -> str:
     """Construye el bloque gestionado en Markdown con optimizaciones específicas por herramienta."""
-    agents = get_available_agents(project_root)
-    skills = get_available_skills(project_root)
+    agents = _available_agents if _available_agents is not None else get_available_agents(project_root)
+    skills = _available_skills if _available_skills is not None else get_available_skills(project_root)
     style = resolve_response_style(project_root)
     profile = resolve_harness_profile(project_root, target_file)
-    adapted = _target_tool_is_adapted(target_file, project_root)
+    adapted = _target_tool_is_adapted(target_file, project_root, _native_status=_native_status)
 
     from .native import ADAPTERS  # native imports sync: resolve at call time
 

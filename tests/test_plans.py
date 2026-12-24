@@ -37,6 +37,17 @@ class TestPlans(unittest.TestCase):
         plan_file = create_new_plan(self.temp_dir, template_type="feature", title="Next")
         self.assertEqual(plan_file.name, "004-next.md")
 
+    def test_feature_plan_template_uses_isolated_phase_gates_and_full_closing_suite(self):
+        # Arrange / Act
+        plan_file = create_new_plan(self.temp_dir, template_type="feature", title="Scoped Gates")
+        content = plan_file.read_text(encoding="utf-8")
+
+        # Assert
+        self.assertIn("--tests", content)
+        self.assertIn("suite completa", content.lower())
+        self.assertIn("AAA", content)
+        self.assertIn("F.I.R.S.T.", content)
+
 
 if __name__ == "__main__":
     unittest.main()

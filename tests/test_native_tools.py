@@ -191,6 +191,59 @@ class TestClaudeAdapter(ToolTestCase):
         self.assertIsNone(rewrite_command_for_rtk("pytest 2> err.log"))
         self.assertIsNone(rewrite_command_for_rtk("git apply < patch.diff"))
 
+    def test_stop_gate_hook_is_opt_in_and_respects_retry_cap(self):
+        from dass_aos.native.claude import stop_gate_hook
+
+        # Arrange: default config (no stop_gate) -> no Stop hook
+        settings_local = self.root / ".claude" / "settings.local.json"
+        ClaudeAdapter(self.root).run(yes=True)
+        data_default = json.loads(settings_local.read_text(encoding="utf-8"))
+        self.assertNotIn("Stop", data_default.get("hooks", {}))
+
+        # Arrange: enable stop_gate
+        cfg_path = self.root / AOS_DIR_NAME / "config.json"
+        cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+        cfg["stop_gate"] = True
+        cfg_path.write_text(json.dumps(cfg), encoding="utf-8")
+
+        # Act
+        ClaudeAdapter(self.root).run(yes=True)
+        data_enabled = json.loads(settings_local.read_text(encoding="utf-8"))
+
+        # Assert: hook registered idempotently
+        self.assertIn("Stop", data_enabled.get("hooks", {}))
+        self.assertEqual(len(data_enabled["hooks"]["Stop"]), 1)
+
+        # Assert: failing verify exits 2 until retry cap (3), then allows stop (0)
+        import io
+        from contextlib import redirect_stderr
+
+        from dass_aos.native.manifest import native_source_hash
+
+        err_buf = io.StringIO()
+        def _fake_fail(*args, **kwargs):
+            print("FAIL: test_boom")
+            return 1
+
+        with mock.patch("dass_aos.verifier.run_verification", side_effect=_fake_fail), redirect_stderr(err_buf):
+            codes = [stop_gate_hook(self.root, b'{"session_id": "s1"}') for _ in range(4)]
+        self.assertEqual(codes, [2, 2, 2, 0])
+        self.assertIn("FAIL: test_boom", err_buf.getvalue())
+
+        # Assert: non-dict JSON stdin does not crash
+        with mock.patch("dass_aos.verifier.run_verification", return_value=0):
+            self.assertEqual(stop_gate_hook(self.root, b'[]'), 0)
+
+        # Assert: toggling stop_gate changes native_source_hash and removes stale Stop hook
+        h_enabled = native_source_hash(self.root)
+        cfg["stop_gate"] = False
+        cfg_path.write_text(json.dumps(cfg), encoding="utf-8")
+        h_disabled = native_source_hash(self.root)
+        self.assertNotEqual(h_enabled, h_disabled)
+        ClaudeAdapter(self.root).run(yes=True)
+        data_disabled = json.loads(settings_local.read_text(encoding="utf-8"))
+        self.assertEqual(data_disabled.get("hooks", {}).get("Stop", []), [])
+
 
 class TestAntigravityAdapter(ToolTestCase):
     def test_skills_and_hook_but_no_subagent_files(self):

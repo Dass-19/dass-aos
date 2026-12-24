@@ -83,7 +83,11 @@ Catálogo de lentes, para el tier medio y para concretar las 4R:
 | UX y diseño (si hay UI) | un estado vacío, de carga o de error sin resolver; una acción sin confirmación o sin mensaje; un error lejos de su campo; un control inalcanzable con teclado; desbordes en móvil; contraste |
 | Infraestructura y configuración (si la hay) | una variable que no llega al proceso; un puerto o permiso de más; una ruta no enrutada; un recurso cargado de un CDN sin decidirlo; finales de línea; rutas absolutas no portables |
 
-El proyecto añade lentes o concreta qué buscar en `adversarial-review.local.md`.
+El proyecto añade lentes o concreta qué buscar en `adversarial-review.local.md`. Plantilla recomendada (estilo `REVIEW.md`, breve):
+- **Fallo en este repo**: qué consecuencia cuenta como severidad alta/crítica (p. ej. "fuga de datos entre usuarios" o "contrato roto").
+- **Rutas excluidas**: lockfiles, código generado y lo que ya valida CI.
+- **Tope de observaciones menores**: máximo 5 observaciones menores por pasada para evitar bucles de revisión/parche.
+- **Rutas protegidas (`protected_paths`)**: si el diff toca tests de aceptación, `.aos/contracts/` o `.aos/hooks/`, confírmalo explícitamente en el recibo.
 
 Formato de cada hallazgo: `title`, `file`, `line`, `severity` (critical / high / medium / low), `description`, `failure_scenario` (entrada o estado concreto → resultado incorrecto) y `suggested_fix`.
 

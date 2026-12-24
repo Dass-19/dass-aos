@@ -39,7 +39,8 @@ classifiers = [
 [project.optional-dependencies]
 scan = ["semgrep", "checkov"]
 rag = ["fastembed>=0.3", "sqlite-vec>=0.1"]
-tui = ["textual>=0.70"]
+fast = ["orjson>=3.9"]
+tui = ["textual>=0.70", "orjson>=3.9"]
 
 [project.scripts]
 aos = "dass_aos.cli:main"
