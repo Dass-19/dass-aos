@@ -56,7 +56,8 @@ El núcleo no tiene dependencias: solo la biblioteca estándar de Python ≥ 3.8
 
 | Extra | Para qué | Instala |
 |---|---|---|
-| `[tui]` | El centro de mando `aos tui` (Python ≥ 3.9) | `textual` |
+| `[tui]` | El centro de mando `aos tui` (Python ≥ 3.9) | `textual`, `orjson` |
+| `[fast]` | Parseo JSON/JSONL acelerado en telemetría con fallback transparente a stdlib | `orjson` |
 | `[rag]` | Búsqueda semántica en `aos context`; sin él la búsqueda es léxica (`FTS5`/BM25) | `fastembed`, `sqlite-vec` |
 | `[scan]` | Análisis de seguridad e IaC en `aos scan` | `semgrep`, `checkov` |
 
@@ -68,7 +69,7 @@ El núcleo no tiene dependencias: solo la biblioteca estándar de Python ≥ 3.8
   - `pre-commit`: bloquea secretos (`deny_paths`) y pasa el lint. Tarda segundos.
   - `pre-push`: ejecuta `aos verify` completo, una vez por push.
 
-Para traer mejoras a un proyecto que ya lo usa: `pip install -U …` y después `aos update`. Tus `*.local.md` y tus notas se respetan.
+Para traer mejoras a un proyecto que ya lo usa: `pip install -U …` y después `aos update`. En una sola pasada actualiza versión, `protected_paths`, `pre_commit.py`, hooks de Git, scripts `skills/bin/*.py` y plantillas `plans/templates/*.md` sin modificar, sincroniza bloques y regenera los nativos. Tus `*.local.md`, archivos editados a mano y notas se respetan.
 
 ---
 
@@ -86,13 +87,13 @@ Cada tarea pasa por el mismo ciclo. No hace falta pedírselo al agente: las inst
    - las specs abiertas y la siguiente tarea del plan activo;
    - los recursos disponibles: hora y, en Claude Code, el uso de las ventanas 5h/7d y los tokens de las últimas 24 h.
 2. **Contexto.** Antes de tocar un área, `aos context "<tema>"` recupera specs, contratos, ADRs y gotchas relacionados. Si el cambio es de producto, primero va un PRD con criterios de aceptación medibles y luego un TRD que explica cómo construirlo.
-3. **Ejecución.** El plan se divide en fases, y cada fase tiene un `Gate:` que debe cumplirse para cerrarla. Endpoints, eventos y esquemas salen de `.aos/contracts/` (OpenAPI 3.x, CloudEvents). Si falta uno, se declara antes de implementarlo.
-4. **Verificación.** `aos risk` clasifica el diff:
+3. **Ejecución.** El plan prioriza *vertical slices* divididos en fases, cada una con un `Gate:` **aislado** a lo tocado (`aos verify --tests <rutas>` o `--changed`). Los tests siguen estructura **AAA** (*Arrange-Act-Assert*) y principios **F.I.R.S.T.**; endpoints, eventos y esquemas salen de `.aos/contracts/` (OpenAPI 3.x, CloudEvents). Si falta uno, se declara antes de implementarlo.
+4. **Verificación.** Al cierre se ejecuta la suite completa (`aos verify`), `aos scan` y `aos risk` clasifica el diff:
    - **TIER 0**: solo docs o tests;
    - **TIER 1**: código;
    - **TIER 4R**: contratos, migraciones, auth, CI o un cambio transversal.
 
-   El nivel decide si además de `aos verify` y `aos scan` hacen falta una prueba en vivo (`live-verify`) y una revisión adversarial.
+   El nivel decide si además hacen falta `live-verify` (matriz de contrato API, campos/validaciones, lógica de negocio y *read-after-write*, sin mocks) y una revisión adversarial con recibo.
 5. **Cierre.** La fase se marca `[x]` en el plan junto con su evidencia. Si hubo algo no obvio, queda en `LEDGER.md` o en un gotcha, y la próxima sesión ya lo sabe.
 
 <p align="center">
@@ -106,9 +107,9 @@ Un cambio de una línea en la documentación no necesita la misma ceremonia que 
 | Skill | Cuándo entra | Qué aporta |
 |---|---|---|
 | `spec-driven` | Funcionalidad con alcance de producto | PRD medible → TRD → contratos → plan que los cita |
-| `phased-delivery` | Riesgo con nombre: datos, seguridad, contratos, concurrencia, entrega | Fases con gate; trabaja en línea y solo delega con un motivo concreto |
-| `live-verify` | Cambios en UI, API, CLI o escritorio | Levanta la app y la prueba de verdad, con hasta 3 rondas de corrección |
-| `adversarial-review` | TIER 1 y 4R | Busca defectos por lentes e intenta refutar cada hallazgo contra el código antes de corregirlo |
+| `phased-delivery` | Riesgo con nombre: datos, seguridad, contratos, concurrencia, entrega | *Vertical slices*, gates aislados por fase (AAA/F.I.R.S.T.), suite completa al cierre; trabaja en línea y solo delega con motivo concreto |
+| `live-verify` | Cambios en UI, API, CLI o escritorio | Levanta la app real con matriz de escenarios (contrato, campos, negocio, *read-after-write*) y `run_smoke_test.py` (`.scenarios.json`/OpenAPI) |
+| `adversarial-review` | TIER 1 y 4R | Busca defectos por lentes (con guía `REVIEW.md` opcional y tope de 5 observaciones menores) e intenta refutar cada hallazgo contra el código antes de corregirlo |
 
 ### Harness ligero, medido
 
@@ -116,15 +117,15 @@ Cada instrucción que carga el agente cuesta tokens en cada turno, así que solo
 - **Subagentes**: solo se publican los verificadores de solo lectura (`reviewer`, `adversarial-verifier`, `security-auditor`). Los demás roles quedan como referencia bajo demanda.
 - **Hooks**: describen objetivos y su porqué, no listas de pasos obligatorios.
 - **Perfil por herramienta**: `minimal` o `standard`. Por ejemplo, `CLAUDE.md` sale ligero y `GEMINI.md` conserva el ciclo explícito.
-- **`aos doctor`**: detecta los anti-patrones que inflan el harness (palabras de refuerzo, delegación forzada, rituales de "vuelve a comprobar") y estima los tokens que cada archivo carga siempre.
+- **`aos doctor`**: detecta anti-patrones que inflan el harness (palabras de refuerzo, delegación forzada, rituales de "vuelve a comprobar"), fricciones abiertas en `.aos/knowledge/frictions.md`, validez de `protected_paths_mode` y estima los tokens que cada archivo carga siempre.
 
-Las salvaguardas reales no se tocan: contratos, `deny_paths`, nada destructivo sin confirmación y un verificador independiente en TIER 4R.
+Las salvaguardas reales no se tocan: contratos, `deny_paths` (secretos), `protected_paths` (`warn` por defecto, `block` opt-in para tests de aceptación, contratos y hooks), hook `Stop` opt-in (`stop_gate: true`, tope 3 reintentos en Claude Code), nada destructivo sin confirmación y un verificador independiente en TIER 4R.
 
 ---
 
 ## Centro de mando
 
-`aos tui` reúne en una terminal lo que pasa en el proyecto: el plan, las specs, Git y las sesiones de Claude Code y Antigravity que trabajan en él. Lee los datos en local y en solo lectura. Pinta la primera pantalla en menos de 170 ms y después se actualiza en ticks de ~43 ms.
+`aos tui` reúne en una terminal lo que pasa en el proyecto: el plan, las specs, Git y las sesiones de Claude Code y Antigravity que trabajan en él. Lee los datos en local y en solo lectura, con caché por pasada en `doctor.collect_findings()` y `orjson` opcional ([ADR-012](.aos/decisions/ADR-012-orjson-opcional-y-cache-doctor.md)): el refresh lento cae de `800–966 ms` a `~460 ms` en frío (`~221 ms` en ciclos siguientes) y la primera pantalla rápida tarda `~64 ms`.
 
 <table>
   <tr>
@@ -207,12 +208,12 @@ Los servidores MCP (`codebase-memory`, `context7`) se declaran una sola vez en `
 | `aos spec new prd\|trd --title <t>` | Crea `.aos/specs/NNN-<slug>.{prd,trd}.md` |
 | `aos plan new <tipo> --title <t>` | Abre un plan: `feature`, `bugfix`, `refactor` o `security` |
 | `aos risk [--json]` | Clasifica el diff en TIER 0 / 1 / 4R y sugiere skills |
-| `aos verify [--type lint\|test\|migration] [--strict]` | Ejecuta el lint, los tests y las migraciones definidos en `config.json` |
+| `aos verify [--type lint\|test\|migration] [--tests <rutas>] [--changed] [--compact] [--strict]` | Ejecuta gates aislados por fase (`shell=False`) o la suite completa al cierre |
 | `aos scan [--tool semgrep\|checkov] [--dry-run]` | Análisis de seguridad (SAST) e IaC |
 | `aos doctor [--strict]` | Audita el harness sin modificar nada |
 | `aos status [--json]` | Estado del trabajo: `Working`, `Checking`, `Ready` o `Needs decision` |
 | `aos generate-client --contract <ruta>` | Genera un cliente tipado desde OpenAPI |
-| `aos sync` · `aos update` | Regenera bloques gestionados · migra `.aos/` a la versión instalada |
+| `aos sync` · `aos update` | Regenera bloques gestionados · actualiza `.aos/`, hooks, scripts/plantillas no editados y nativos en una sola pasada |
 | `aos adapt-native <herramienta> [--dry-run] [--yes]` | Genera los nativos de `claude-code` o `antigravity` |
 | `aos tui [--interval <seg>]` | Abre el centro de mando |
 | `aos statusline` | Hook de *status line* de Claude Code: guarda los límites 5h/7d |
@@ -232,6 +233,9 @@ Todo se ajusta en `.aos/config.json`:
   "harness_profile": { "claude-code": "minimal",   // un valor global o uno por herramienta
                        "antigravity": "standard" },
   "deny_paths": [".env", ".env.*", "*.pem", "*.key", ".ssh/"],
+  "protected_paths": [".aos/contracts/", ".aos/hooks/", "tests/acceptance/"],
+  "protected_paths_mode": "warn",                  // warn (defecto) · block
+  "stop_gate": false,                              // opt-in: hook Stop en Claude Code (≤3 reintentos)
   "tools": ["claude-code", "antigravity"]
 }
 ```
@@ -261,10 +265,11 @@ Las actualizaciones del motor nunca pisan ninguno de los dos.
 
 ```bash
 ruff check .
-python -m unittest discover -b -s tests -p "test_*.py"   # 202 tests
+python -m unittest discover -b -s tests -p "test_*.py"   # 225 tests (2 skipped)
+aos verify --tests tests/test_verifier.py                # gate aislado por fase
 ```
 
-DASS-AOS se desarrolla con DASS-AOS: este repositorio tiene su propio [`.aos/`](.aos/). Más detalle en [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [CONTRIBUTING.md](CONTRIBUTING.md) y las [decisiones de diseño](.aos/decisions/).
+Este repositorio usa su propia carpeta [`.aos/`](.aos/) para gestionar planes, decisiones y memoria. Más detalle en [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [CONTRIBUTING.md](CONTRIBUTING.md) y las [decisiones de diseño](.aos/decisions/).
 
 <p align="center">
   <img src="docs/assets/accent-bar.svg" width="420" alt="">
