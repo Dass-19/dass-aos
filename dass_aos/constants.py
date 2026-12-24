@@ -51,6 +51,15 @@ DEFAULT_DENY_PATHS = [
     "!.env.example", "!.env.sample",
 ]
 
+# Paths that define acceptance criteria or gates: pre-commit warns by default and blocks only with
+# `"protected_paths_mode": "block"` in `.aos/config.json`.
+DEFAULT_PROTECTED_PATHS = [
+    ".aos/contracts/",
+    ".aos/hooks/",
+    "tests/acceptance/",
+]
+DEFAULT_PROTECTED_PATHS_MODE = "warn"
+
 # Templates shipped inside the package; layout mirrors .aos/
 TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
 

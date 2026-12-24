@@ -14,7 +14,7 @@ import json
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, List
+from typing import Any, Dict, List, Optional
 
 from .constants import AOS_DIR_NAME, TOOL_FILES, configure_utf8_output
 from .memory import missing_dependencies, rtk_status
@@ -24,6 +24,7 @@ from .sync import (
     TOOL_VOCABULARY,
     build_managed_block,
     configured_tools,
+    get_available_agents,
     get_available_skills,
     validate_tools_allowed,
 )
@@ -107,7 +108,7 @@ def check_agent_frontmatter(project_root: Path) -> List[Finding]:
     return out
 
 
-def check_shadowed_skills(project_root: Path) -> List[Finding]:
+def check_shadowed_skills(project_root: Path, *, _cache: Optional[Dict[str, Any]] = None) -> List[Finding]:
     """A skill that never reaches the instructions is work that looks done and isn't.
 
     An unconditional skill in `.aos/skills/specs/` is always listed; the only way it is not is a
@@ -116,7 +117,7 @@ def check_shadowed_skills(project_root: Path) -> List[Finding]:
     """
     out: List[Finding] = []
     try:
-        listed = set(get_available_skills(project_root))
+        listed = set(_get_cached_skills(project_root, _cache))
     except (ValueError, json.JSONDecodeError) as exc:
         return [Finding("error", ".aos/skills/specs", f"no se pudo construir la lista de skills: {exc}")]
 
@@ -142,16 +143,68 @@ def check_orphan_locals(project_root: Path) -> List[Finding]:
     return out
 
 
-def check_always_on_budget(project_root: Path) -> List[Finding]:
+def _get_cached_skills(project_root: Path, cache: Optional[Dict[str, Any]]) -> List[str]:
+    if cache is None:
+        return get_available_skills(project_root)
+    if "skills_error" in cache:
+        raise cache["skills_error"]
+    if "skills" not in cache:
+        try:
+            cache["skills"] = get_available_skills(project_root)
+        except (ValueError, json.JSONDecodeError) as exc:
+            cache["skills_error"] = exc
+            raise
+    return cache["skills"]
+
+
+def _get_cached_agents(project_root: Path, cache: Optional[Dict[str, Any]]) -> List[str]:
+    if cache is None:
+        return get_available_agents(project_root)
+    if "agents" not in cache:
+        cache["agents"] = get_available_agents(project_root)
+    return cache["agents"]
+
+
+def _get_cached_native_status(project_root: Path, cache: Optional[Dict[str, Any]]) -> Dict[str, str]:
+    if cache is None:
+        return native_status(project_root)
+    if "native_status" not in cache:
+        skills = _get_cached_skills(project_root, cache)
+        if "source_hash" not in cache:
+            from .native import manifest as _manifest
+
+            cache["source_hash"] = _manifest.native_source_hash(project_root, _available_skills=skills)
+        cache["native_status"] = native_status(
+            project_root, _available_skills=skills, _source_hash=cache["source_hash"]
+        )
+    return cache["native_status"]
+
+
+def check_always_on_budget(project_root: Path, *, _cache: Optional[Dict[str, Any]] = None) -> List[Finding]:
     """The managed block is in context on every single turn: its size is a real cost."""
     out: List[Finding] = []
+    seen_files: set[str] = set()
     for tool in configured_tools(project_root):
         filename = TOOL_FILES[tool]
+        if filename in seen_files:
+            continue
+        seen_files.add(filename)
         target = project_root / filename
         if not target.exists():
             continue
         try:
-            chars = len(build_managed_block(filename, project_root))
+            skills = _get_cached_skills(project_root, _cache)
+            agents = _get_cached_agents(project_root, _cache)
+            status = _get_cached_native_status(project_root, _cache)
+            chars = len(
+                build_managed_block(
+                    filename,
+                    project_root,
+                    _available_agents=agents,
+                    _available_skills=skills,
+                    _native_status=status,
+                )
+            )
             total_chars = len(target.read_text(encoding="utf-8", errors="replace"))
         except (ValueError, OSError) as exc:
             out.append(Finding("error", filename, f"no se pudo construir el bloque gestionado: {exc}"))
@@ -230,10 +283,10 @@ def check_tools_allowed(project_root: Path) -> List[Finding]:
     return []
 
 
-def check_native_status(project_root: Path) -> List[Finding]:
+def check_native_status(project_root: Path, *, _cache: Optional[Dict[str, Any]] = None) -> List[Finding]:
     return [
         Finding("warn", f".aos/native/{tool}.json", state)
-        for tool, state in native_status(project_root).items()
+        for tool, state in _get_cached_native_status(project_root, _cache).items()
         if "DESACTUALIZADO" in state
     ]
 
@@ -257,14 +310,35 @@ def check_specs(project_root: Path) -> List[Finding]:
 
 
 def check_deny_paths(project_root: Path) -> List[Finding]:
+    out: List[Finding] = []
     path = project_root / AOS_DIR_NAME / "config.json"
     try:
         data = json.loads(path.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
+        return out
+    if isinstance(data, dict):
+        dp = data.get("deny_paths")
+        if not isinstance(dp, list) or not dp:
+            out.append(Finding("warn", ".aos/config.json", "sin `deny_paths`: el pre-commit no bloquea secretos (.env, claves)"))
+        mode = data.get("protected_paths_mode")
+        if mode is not None and (not isinstance(mode, str) or mode.strip().lower() not in ("warn", "block")):
+            out.append(Finding("warn", ".aos/config.json", f"`protected_paths_mode: {mode!r}` no es válido; usa \"warn\" o \"block\""))
+    return out
+
+
+def check_frictions(project_root: Path) -> List[Finding]:
+    """Surface pending harness/environment friction reports recorded in `.aos/knowledge/frictions.md`."""
+    path = project_root / AOS_DIR_NAME / "knowledge" / "frictions.md"
+    if not path.is_file():
         return []
-    if not isinstance(data, list) and not data.get("deny_paths"):
-        return [Finding("warn", ".aos/config.json", "sin `deny_paths`: el pre-commit no bloquea secretos (.env, claves)")]
-    return []
+    try:
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return []
+    pending = sum(1 for ln in lines if ln.lstrip().startswith("- [ ]"))
+    if not pending:
+        return []
+    return [Finding("info", "knowledge/frictions.md", f"{pending} fricción(es) abierta(s) del harness por revisar")]
 
 
 def check_contracts(project_root: Path) -> List[Finding]:
@@ -282,8 +356,9 @@ def check_contracts(project_root: Path) -> List[Finding]:
                 continue
             rel = f".aos/contracts/{sub}/{path.name}"
             try:
-                raw = path.read_text(encoding="utf-8")
-            except OSError as exc:
+                enc = "utf-8-sig" if path.suffix.lower() == ".json" else "utf-8"
+                raw = path.read_text(encoding=enc)
+            except (OSError, UnicodeDecodeError) as exc:
                 out.append(Finding("error", rel, f"no se pudo leer el contrato: {exc}"))
                 continue
             if not raw.strip():
@@ -309,16 +384,24 @@ CHECKS = (
     check_specs,
     check_contracts,
     check_deny_paths,
+    check_frictions,
     check_dependencies,
 )
+
+
+_CACHED_CHECKS = (check_shadowed_skills, check_always_on_budget, check_native_status)
 
 
 def collect_findings(project_root: Path) -> List[Finding]:
     """Run every check; a broken check reports an error instead of taking the audit down with it."""
     findings: List[Finding] = []
+    cache: Dict[str, Any] = {}
     for check in CHECKS:
         try:
-            findings.extend(check(project_root))
+            if check in _CACHED_CHECKS:
+                findings.extend(check(project_root, _cache=cache))
+            else:
+                findings.extend(check(project_root))
         except Exception as exc:  # a diagnostic tool must report what it found, not crash on it
             findings.append(Finding("error", check.__name__, f"la comprobación falló: {exc}"))
     order = {"error": 0, "warn": 1, "info": 2}

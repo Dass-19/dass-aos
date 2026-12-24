@@ -163,5 +163,90 @@ class TestHarnessAntipatterns(unittest.TestCase):
         self.assertNotIn("GEMINI.md", areas)
 
 
+class TestDoctorPerPassCache(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = Path(tempfile.mkdtemp())
+        init_project(self.temp_dir, project_name="cache-project", tools=["claude-code", "antigravity"])
+
+    def tearDown(self):
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
+
+    def test_collect_findings_computes_skills_and_native_hash_once(self):
+        from unittest import mock
+
+        from dass_aos import doctor, sync
+        from dass_aos.native import manifest
+
+        # Arrange
+        real_skills = sync.get_available_skills
+        real_hash = manifest.native_source_hash
+        skill_spy = mock.Mock(side_effect=real_skills)
+        hash_spy = mock.Mock(side_effect=real_hash)
+
+        # Act
+        with mock.patch.object(sync, "get_available_skills", skill_spy), \
+             mock.patch.object(doctor, "get_available_skills", skill_spy), \
+             mock.patch.object(manifest, "get_available_skills", skill_spy), \
+             mock.patch.object(manifest, "native_source_hash", hash_spy):
+            findings = collect_findings(self.temp_dir)
+
+        # Assert
+        self.assertEqual([f for f in findings if f.level == "error"], [])
+        self.assertEqual(skill_spy.call_count, 1)
+        self.assertEqual(hash_spy.call_count, 1)
+
+    def test_invalid_protected_paths_mode_and_frictions_are_reported(self):
+        import json
+
+        # Arrange
+        cfg_path = self.temp_dir / ".aos" / "config.json"
+        cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+        cfg["protected_paths_mode"] = "invalid-mode"
+        cfg_path.write_text(json.dumps(cfg), encoding="utf-8")
+        frictions = self.temp_dir / ".aos" / "knowledge" / "frictions.md"
+        frictions.parent.mkdir(parents=True, exist_ok=True)
+        frictions.write_text("- [ ] timeout en smoke test\n", encoding="utf-8")
+
+        # Act
+        findings = collect_findings(self.temp_dir)
+
+        # Assert
+        self.assertTrue(any(f.level == "warn" and "protected_paths_mode" in f.message for f in findings), findings)
+        self.assertTrue(any("frictions.md" in f.area for f in findings), findings)
+
+    def test_protected_paths_mode_case_insensitive_and_deny_paths_must_be_list(self):
+        import json
+
+        # Arrange
+        cfg_path = self.temp_dir / ".aos" / "config.json"
+        cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+        cfg["protected_paths_mode"] = " BLOCK "
+        cfg["deny_paths"] = ".env"  # truthy non-list
+        cfg_path.write_text(json.dumps(cfg), encoding="utf-8")
+
+        # Act
+        findings = collect_findings(self.temp_dir)
+
+        # Assert
+        self.assertFalse(any("protected_paths_mode" in f.message for f in findings), findings)
+        self.assertTrue(any(f.level == "warn" and "deny_paths" in f.message for f in findings), findings)
+
+    def test_check_contracts_handles_non_utf8_without_aborting_and_accepts_bom(self):
+        # Arrange
+        schemas = self.temp_dir / ".aos" / "contracts" / "schemas"
+        schemas.mkdir(parents=True, exist_ok=True)
+        (schemas / "a_binary.json").write_bytes(b"\xff\xfe\x00bad")
+        (schemas / "b_bom.json").write_bytes('{"ok": true}'.encode("utf-8-sig"))
+        (schemas / "c_invalid.json").write_text("{broken", encoding="utf-8")
+
+        # Act
+        findings = collect_findings(self.temp_dir)
+
+        # Assert
+        self.assertIn("error", levels(findings, "a_binary.json"))
+        self.assertEqual([f for f in findings if "b_bom.json" in f.area], [])
+        self.assertIn("error", levels(findings, "c_invalid.json"))
+
+
 if __name__ == "__main__":
     unittest.main()

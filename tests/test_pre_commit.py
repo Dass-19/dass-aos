@@ -62,6 +62,71 @@ class TestPreCommitGuard(unittest.TestCase):
             os.chdir(previous)
             shutil.rmtree(empty, ignore_errors=True)
 
+    def test_protected_paths_warns_by_default_and_blocks_in_block_mode(self):
+        import io
+        import json
+        import os
+        import tempfile
+        from contextlib import redirect_stderr
+        from unittest import mock
+
+        # Arrange
+        prev = os.getcwd()
+        repo = Path(tempfile.mkdtemp())
+        (repo / ".aos").mkdir()
+        os.chdir(repo)
+        try:
+            # warn mode (default)
+            (repo / ".aos" / "config.json").write_text(
+                json.dumps({"deny_paths": [], "protected_paths": [".aos/contracts/", "tests/acceptance/"]}),
+                encoding="utf-8",
+            )
+            err_warn = io.StringIO()
+            with mock.patch.object(self.hook, "staged_files", return_value=[".aos/contracts/http/users.yaml"]), \
+                 mock.patch.object(self.hook, "run_verify", return_value=0), \
+                 redirect_stderr(err_warn):
+                rc_warn = self.hook.main([])
+
+            # block mode (opt-in)
+            (repo / ".aos" / "config.json").write_text(
+                json.dumps({
+                    "deny_paths": [],
+                    "protected_paths": [".aos/contracts/"],
+                    "protected_paths_mode": "block",
+                }),
+                encoding="utf-8",
+            )
+            err_block = io.StringIO()
+            with mock.patch.object(self.hook, "staged_files", return_value=[".aos/contracts/http/users.yaml"]), \
+                 mock.patch.object(self.hook, "run_verify", return_value=0), \
+                 redirect_stderr(err_block):
+                rc_block = self.hook.main([])
+        finally:
+            os.chdir(prev)
+            shutil.rmtree(repo, ignore_errors=True)
+
+        # Assert
+        self.assertEqual(rc_warn, 0)
+        self.assertIn("protected_paths", err_warn.getvalue())
+        self.assertEqual(rc_block, 1)
+        self.assertIn("protected_paths", err_block.getvalue())
+
+    def test_staged_files_uses_quotepath_false_and_nul_delimiter(self):
+        from unittest import mock
+
+        # Arrange
+        fake = mock.Mock(returncode=0, stdout="clavesá.pem\0.SSH/id_rsa\0")
+
+        # Act
+        with mock.patch.object(self.hook.subprocess, "run", return_value=fake) as run_mock:
+            files = self.hook.staged_files()
+
+        # Assert
+        self.assertEqual(files, ["clavesá.pem", ".SSH/id_rsa"])
+        cmd = run_mock.call_args.args[0]
+        self.assertIn("core.quotepath=false", cmd)
+        self.assertIn("-z", cmd)
+
 
 if __name__ == "__main__":
     unittest.main()

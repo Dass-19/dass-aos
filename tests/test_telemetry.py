@@ -945,19 +945,22 @@ class TestTelemetry(unittest.TestCase):
         self.assertEqual(g_bad.saved_tokens, 0)
         self.assertEqual(g_bad.saved_pct, 0.0)
 
-        # 3. Absent rtk binary
-        with mock.patch("dass_aos.telemetry.shutil.which", return_value=None):
-            g_abs = collect_rtk_gain(force=True)
-        self.assertFalse(g_abs.available)
-        if format_rtk_gain_banner is not None:
-            self.assertIn("rtk", format_rtk_gain_banner(g_abs).plain.lower())
+        # 3. Absent rtk binary (isolate global _RTK_GAIN_CACHE so later tests stay clean)
+        from dass_aos import telemetry
 
-        # 4. Timeout handled defensively
-        with mock.patch("dass_aos.telemetry.shutil.which", return_value="/usr/bin/rtk"), \
-                mock.patch("dass_aos.telemetry.subprocess.run", side_effect=subprocess.TimeoutExpired(cmd="rtk", timeout=2)):
-            g_to = collect_rtk_gain(force=True)
-        self.assertTrue(g_to.available)
-        self.assertEqual(g_to.saved_tokens, 0)
+        with mock.patch.object(telemetry, "_RTK_GAIN_CACHE", (0.0, None)):
+            with mock.patch("dass_aos.telemetry.shutil.which", return_value=None):
+                g_abs = collect_rtk_gain(force=True)
+            self.assertFalse(g_abs.available)
+            if format_rtk_gain_banner is not None:
+                self.assertIn("rtk", format_rtk_gain_banner(g_abs).plain.lower())
+
+            # 4. Timeout handled defensively
+            with mock.patch("dass_aos.telemetry.shutil.which", return_value="/usr/bin/rtk"), \
+                    mock.patch("dass_aos.telemetry.subprocess.run", side_effect=subprocess.TimeoutExpired(cmd="rtk", timeout=2)):
+                g_to = collect_rtk_gain(force=True)
+            self.assertTrue(g_to.available)
+            self.assertEqual(g_to.saved_tokens, 0)
 
         # 5. Banner when installed with savings
         if format_rtk_gain_banner is not None:
@@ -1546,6 +1549,37 @@ class TestTelemetry(unittest.TestCase):
             include_tokens=False,
         )
         self.assertIs(snap_fast.tokens, snap.tokens)
+
+    def test_json_loads_parity_with_orjson_and_stdlib_fallback(self):
+        from dass_aos import telemetry
+
+        # Arrange
+        valid_bytes = b'{"msg": "hola caf\xc3\xa9", "n": 42}'
+        valid_str = '{"msg": "hola café", "n": 42}'
+        invalid_utf8_json = b'{"msg": "bad-\xff-byte"}'
+        corrupt_str = "{not json"
+
+        # Act / Assert (current backend, orjson when installed)
+        self.assertEqual(telemetry._json_loads(valid_bytes), {"msg": "hola café", "n": 42})
+        self.assertEqual(telemetry._json_loads(valid_str), {"msg": "hola café", "n": 42})
+        self.assertIn("bad-", telemetry._json_loads(invalid_utf8_json)["msg"])
+        import math
+
+        # NaN triggers fallback to stdlib json.loads under orjson
+        self.assertTrue(math.isnan(telemetry._json_loads('{"x": NaN}')["x"]))
+        # 64-bit integer exact parity
+        max_i64 = (1 << 63) - 1
+        self.assertEqual(telemetry._json_loads(f'{{"b": {max_i64}}}')["b"], max_i64)
+        with self.assertRaises(json.JSONDecodeError):
+            telemetry._json_loads(corrupt_str)
+
+        # Act / Assert (forced stdlib fallback)
+        with mock.patch.object(telemetry, "_orjson", None):
+            self.assertEqual(telemetry._json_loads(valid_bytes), {"msg": "hola café", "n": 42})
+            self.assertEqual(telemetry._json_loads(valid_str), {"msg": "hola café", "n": 42})
+            self.assertIn("bad-", telemetry._json_loads(invalid_utf8_json)["msg"])
+            with self.assertRaises(json.JSONDecodeError):
+                telemetry._json_loads(corrupt_str)
 
 
 

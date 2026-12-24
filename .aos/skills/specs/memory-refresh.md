@@ -32,3 +32,8 @@ updated: 2026-10-05
 ```bash
 aos refresh [--gotchas-limit 5]
 ```
+
+## Higiene de contexto
+- Al cambiar a una tarea distinta, prefiere sesión nueva antes que arrastrar contexto irrelevante.
+- Ante un intento fallido largo, *rewind* al punto previo con lo aprendido suele rendir mejor que encadenar correcciones sobre el error.
+- Si compactas a mitad de tarea, indica qué conservar y qué descartar (p. ej. conserva decisiones y contratos; descarta salidas largas de debug).
