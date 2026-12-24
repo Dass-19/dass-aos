@@ -65,19 +65,28 @@ El tamaño se decide por **riesgo** (datos, seguridad, contratos compartidos, co
 4. Presenta el plan y **espera la aprobación** antes de escribir código, salvo que el usuario haya pedido trabajar de corrido.
 
 ## 4. Implementación por fases
-- **En orden de dependencias** (por ejemplo: infraestructura → datos → backend → interfaz). Una fase no empieza hasta que la anterior pasa sus gates.
-- **Test-first**: cada regla pedida deja una comprobación RED **antes** de implementarla, y una comprobación de que el comportamiento previo que no debía cambiar sigue igual. Una prueba no vista fallar no demuestra nada.
+- **Vertical slices por defecto** cuando el cambio tiene alcance de producto: cada fase entrega una rebanada usable de extremo a extremo (datos + lógica + interfaz/API) para recibir feedback real pronto. Usa orden horizontal (`infraestructura → datos → backend → interfaz`) solo cuando existan dependencias duras de contrato o infraestructura. Una fase no empieza hasta que la anterior pasa su gate aislado.
+- **Test-first (AAA + F.I.R.S.T.)**: cada regla pedida deja una comprobación RED **antes** de implementarla, y una comprobación de que el comportamiento previo que no debía cambiar sigue igual. Una prueba no vista fallar no demuestra nada. Estructura cada test con **Arrange-Act-Assert** (un solo *Act* por caso) y principios **F.I.R.S.T.** (*Fast, Isolated, Repeatable, Self-validating, Timely*).
+- **Tests difíciles de engañar** (cuando un unit test no basta):
+
+| Tipo | Cuándo usarlo |
+|---|---|
+| Flujo real / E2E | Flujos críticos de usuario o contrato API completo (se valida en cierre / `live-verify`) |
+| Property-based (invariantes) | Cálculos, parsers, serialización o reglas que siempre deben cumplirse para múltiples entradas |
+| Differential | Migraciones o refactors donde la salida nueva debe igualar a la anterior con las mismas entradas |
+
+- En **tier alto**, escribe y revisa los tests de aceptación antes de editar código de producción y añádelos a `protected_paths` para detectar cambios accidentales.
 - Por defecto, inline. Delega una fase solo cuando su contexto se separa limpio del resto (otra capa, archivos disjuntos) o cuando el tuyo se acerca al límite. El subagente recibe el plan, el documento de diseño y la documentación de su capa. `.aos/agents/` sirve como lectura bajo demanda, no como reparto obligatorio.
 - **En paralelo, solo con archivos disjuntos** y con el motivo de delegación nombrado. Si hace falta, una fase "esqueleto" fija antes los puntos de integración (tipos, rutas, claves) para que las fases paralelas no editen los mismos archivos.
 - El contrato (`.aos/contracts/`) se fija antes de las capas que lo consumen y no cambia sin volver a esa fase.
 - Cada fase deja la app funcionando, no a medias.
 
-## 5. Gates de cada fase
-Los que apliquen a lo tocado; todos deben pasar.
-- `aos verify` (lint y tests de `.aos/config.json`).
+## 5. Gates de cada fase (aislados)
+Los gates intermedios ejecutan **solo lo afectado en la fase** (rápido y enfocado). La **suite completa** se reserva para la fase de cierre (§8) junto con `live-verify` y `adversarial-review`.
+- `aos verify --tests "<rutas/patron>"` o `aos verify --changed` (lint + solo los tests de la fase).
 - Los gates del proyecto, con sus comandos exactos, en `phased-delivery.local.md`.
 - Una migración se ejecuta dos veces: la segunda no debe hacer nada.
-- Cada lógica nueva no trivial deja una comprobación que **se haya visto fallar** cuando debe.
+- Cada lógica nueva no trivial deja una comprobación AAA/F.I.R.S.T. que **se haya visto fallar** cuando debe.
 - Las suites que escriben datos se ejecutan solo contra el entorno desechable que declare `live-verify.local.md`.
 
 ## 6. Verificación en vivo

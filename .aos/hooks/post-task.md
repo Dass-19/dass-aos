@@ -3,8 +3,8 @@
 # Hook de Post-Tarea (Post-Task)
 > Objetivo: dar la tarea por terminada solo con evidencia de que cumple sus criterios. Es una comprobación final, no una revisión de cada paso intermedio.
 
-1. **Verificación**:
-   - Ejecutar los linters y pruebas del proyecto:
+1. **Verificación (suite completa al cierre)**:
+   - Durante fases intermedias bastan gates aislados (`aos verify --tests <rutas>` o `--changed`); al cerrar la tarea o plan se ejecuta la suite completa:
      ```bash
      aos verify
      ```
